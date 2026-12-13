@@ -1,6 +1,6 @@
 # LedgerGuard QA
 
-LedgerGuard QA is an AI-powered financial verification dashboard for auditing trading terminals, brokerage order tickets, margin liquidation modals, and treasury settlement ledgers before release. It pairs deterministic financial invariant checks with server-side Gemini multimodal analysis (`gemini-4-hydrogen`), live upstream market benchmarks, interactive Recharts visualizations, and test coverage tracking in a dark- and light-theme workspace.
+LedgerGuard QA is an AI-powered financial verification dashboard for auditing trading terminals, brokerage order tickets, margin liquidation modals, and treasury settlement ledgers before release. It pairs deterministic financial invariant checks with configurable server-side Gemini multimodal analysis, live upstream market benchmarks, interactive Recharts visualizations, and test coverage tracking in a dark- and light-theme workspace.
 
 ## Table of Contents
 
@@ -65,7 +65,7 @@ LedgerGuard QA is an AI-powered financial verification dashboard for auditing tr
 | **CoinGecko Market API** | Crypto reference prices & 24h percentage change for cross-venue spread monitoring | Same `15s` cache + `5s` cooldown |
 | **ECB FX Reference (Frankfurter)** | `EUR/USD`, `GBP/USD`, `USD/JPY`, `USD/CHF` reference rates | Same `15s` cache + `5s` cooldown |
 | **U.S. Treasury Fiscal Data** | Average interest rates for `Treasury Bills`, `Treasury Notes`, `Treasury Bonds` | Same `15s` cache + `5s` cooldown |
-| **Gemini (`gemini-4-hydrogen`)** | Multimodal screen audit (`/api/qa/analyze`) & Google Search–grounded market brief (`/api/market/intelligence`) | Server-side only via `GEMINI_API_KEY`; falls back cleanly to snapshot-grounded JSON when Search quota is limited |
+| **Gemini** | Multimodal screen audit (`/api/qa/analyze`) & Google Search–grounded market brief (`/api/market/intelligence`) | Configured with `GEMINI_MODEL` (default `gemini-2.5-flash`); server-side only via `GEMINI_API_KEY`; falls back cleanly to snapshot-grounded JSON when Search quota is limited |
 
 ---
 
@@ -79,14 +79,15 @@ All API responses enforce `Cache-Control: no-store`.
 | `GET` | `/api/market/snapshot` | `60 req/min` per client; `5s` cooldown on `?refresh=1` | Returns live quotes, source latency/status, and cross-venue spreads. |
 | `POST` | `/api/market/intelligence` | `15 req/min` per client; same-origin + `application/json`; `32kb` max body; strict `intelligenceRequestSchema` | Fetches/reuses market snapshot and returns a Gemini market & QA intelligence brief. |
 | `POST` | `/api/qa/analyze` | `15 req/min` per client; same-origin + `application/json`; `6mb` max body; `qaAnalysisRequestSchema` + image magic bytes | Evaluates screen spec, optional screenshot, and live market context; returns a `QaReport`. |
+| `*` | `/api/*` unmatched routes | JSON `404` response | Prevents unknown API paths from falling through to the SPA. |
 
 ---
 
 ## Security Controls
 
 - **Server-Only Secret Isolation**: `GEMINI_API_KEY` is read exclusively from server `process.env`, never exposed to browser code, and redacted from server logs alongside query keys, tokens, and Bearer headers via `sanitizeErrorForLog`.
-- **Cross-Origin & Content-Type Enforcement (`server.ts`)**: `POST` API routes reject cross-site fetches (`Sec-Fetch-Site: cross-site` or `Origin` mismatch against `Host`/`X-Forwarded-Host`) with `403` and non-JSON submissions with `415`.
-- **Rate Limiting & Upstream Fetch Protection (`server/rateLimit.ts`, `server/marketData.ts`)**: Sliding-window limiters return `429` with `Retry-After`; upstream market fetches disallow HTTP redirects (`redirect: 'error'`), require `application/json` responses, timeout after `5.5s`, and coalesce concurrent refreshes.
+- **Cross-Origin & Content-Type Enforcement (`server.ts`)**: Mutating `POST` API routes require an origin matching `Host` or `X-Forwarded-Host`, reject cross-site fetches (`Sec-Fetch-Site: cross-site`) with `403`, and reject non-JSON submissions with `415`.
+- **Rate Limiting & Upstream Fetch Protection (`server/rateLimit.ts`, `server/marketData.ts`)**: Sliding-window limiters use the server-resolved client address and ignore spoofable forwarding headers, return `429` with `Retry-After`, and protect upstream market fetches from HTTP redirects, cache stampedes, and oversized timeouts.
 - **Upload Signature & Schema Validation (`src/lib/validation.ts`)**: Rejects spoofed screenshot uploads by verifying PNG, JPEG, and WebP magic header bytes (`hasValidImageMagicBytes`) in addition to MIME allowlists and the 4 MB base64 ceiling.
 - **Prompt Boundary Fencing (`server/geminiQa.ts`, `server/geminiIntelligence.ts`)**: Isolates user-submitted screen metadata and specifications inside XML delimiter tags (`<untrusted_screen_metadata>`, `<untrusted_screen_specification>`), strips delimiter tag spoofs, and sanitizes/bounds all returned model fields.
 - **Safe URLs, Storage Hydration & CSV Exports (`src/lib/marketUtils.ts`, `src/lib/reportExport.ts`, `src/App.tsx`)**: Rejects `javascript:`, `data:`, `vbscript:`, protocol-relative `//`, and credentialed (`user:pass@`) URLs across target routes, external grounding links, and `localStorage` report hydration; neutralizes CSV spreadsheet formulas including leading-whitespace payloads (`/^\s*[=+\-@\t\r]/`).
@@ -143,9 +144,10 @@ All API responses enforce `Cache-Control: no-store`.
 
 ## Environment Variables
 
-Configure runtime variables via `.env` or AI Studio **Settings > Secrets** (see `.env.example`):
+Configure runtime variables via `.env` or AI Studio **Settings > Secrets** (see `.env.example`). LedgerGuard requires Node.js `>=22`.
 
 - `GEMINI_API_KEY`: Server-side Google Gemini API key (required for live `/api/qa/analyze` and `/api/market/intelligence` requests; never exposed client-side).
+- `GEMINI_MODEL`: Optional Gemini model override (defaults to `gemini-2.5-flash`).
 - `APP_URL`: Public host URL injected at runtime.
 - `PORT`: Optional server port override (defaults to `3000`).
 
@@ -154,7 +156,7 @@ Configure runtime variables via `.env` or AI Studio **Settings > Secrets** (see 
 ## Scripts & Verification
 
 ```bash
-# Install dependencies
+# Install dependencies (Node.js >=22)
 npm install
 
 # Run full-stack development server (Express + Vite middleware on port 3000)
@@ -163,7 +165,7 @@ npm run dev
 # Run TypeScript type check
 npm run lint
 
-# Run all 24 unit and server security integration tests (tsx test runner)
+# Run unit and server security integration tests (tsx test runner)
 npm test
 
 # Build production client bundle
@@ -171,6 +173,9 @@ npm run build
 
 # Start production server (serves dist/ and /api/*)
 NODE_ENV=production npm start
+
+# Remove generated build/server artifacts (cross-platform)
+npm run clean
 ```
 
 ---
