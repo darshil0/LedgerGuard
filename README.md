@@ -1,6 +1,6 @@
-# LedgerGuard QA
+# LedgerGuard
 
-LedgerGuard QA is an AI-powered financial QA dashboard for verifying trading terminals, brokerage order tickets, margin liquidation flows, and treasury settlement screens before release. It combines deterministic financial invariant checks with server-side Gemini analysis (`gemini-4-hydrogen`), live upstream market benchmarks, interactive Recharts visualizations, and test coverage tracking in a dark- and light-theme workspace.
+LedgerGuard QA is an AI-powered financial dashboard for verifying trading terminals, brokerage order tickets, margin liquidation flows, and treasury settlement screens before release. It combines deterministic financial invariant checks with server-side Gemini analysis (`gemini-4-hydrogen`), live upstream market benchmarks, interactive Recharts visualizations, and test coverage tracking in a dark- and light-theme workspace.
 
 ## Features
 
