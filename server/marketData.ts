@@ -1,0 +1,341 @@
+import { computeSpreadBps } from '../src/lib/marketUtils.ts';
+import type {
+  CrossVenueSpread,
+  LiveMarketSnapshot,
+  MarketFeedSourceStatus,
+  MarketQuote,
+} from '../src/lib/types.ts';
+
+const CACHE_TTL_MS = 15_000;
+let cachedSnapshot: { data: LiveMarketSnapshot; expiresAt: number } | null = null;
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 5500): Promise<{ data: T; latencyMs: number }> {
+  const started = Date.now();
+  const res = await fetch(url, {
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'LedgerGuard-QA/1.0',
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+
+  const data = (await res.json()) as T;
+  return { data, latencyMs: Math.max(1, Date.now() - started) };
+}
+
+interface CoinbaseSpotResponse {
+  data?: { amount?: string; base?: string; currency?: string };
+}
+
+interface CoinGeckoResponse {
+  [id: string]: {
+    usd?: number;
+    usd_24h_change?: number;
+    last_updated_at?: number;
+  };
+}
+
+interface FrankfurterResponse {
+  date?: string;
+  rates?: Record<string, number>;
+}
+
+interface TreasuryResponse {
+  data?: Array<{
+    record_date?: string;
+    security_desc?: string;
+    avg_interest_rate_amt?: string;
+  }>;
+}
+
+export async function fetchLiveMarketSnapshot(forceRefresh = false): Promise<LiveMarketSnapshot> {
+  const now = Date.now();
+  if (!forceRefresh && cachedSnapshot && now < cachedSnapshot.expiresAt) {
+    return cachedSnapshot.data;
+  }
+
+  const fetchedAt = new Date().toISOString();
+  const quotes: MarketQuote[] = [];
+  const sources: MarketFeedSourceStatus[] = [];
+  const coinbasePrices: Record<string, number> = {};
+  const coingeckoPrices: Record<string, number> = {};
+
+  const [cbBtc, cbEth, cbSol, cgRes, fxRes, trRes] = await Promise.allSettled([
+    fetchJsonWithTimeout<CoinbaseSpotResponse>('https://api.coinbase.com/v2/prices/BTC-USD/spot'),
+    fetchJsonWithTimeout<CoinbaseSpotResponse>('https://api.coinbase.com/v2/prices/ETH-USD/spot'),
+    fetchJsonWithTimeout<CoinbaseSpotResponse>('https://api.coinbase.com/v2/prices/SOL-USD/spot'),
+    fetchJsonWithTimeout<CoinGeckoResponse>(
+      'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true'
+    ),
+    fetchJsonWithTimeout<FrankfurterResponse>(
+      'https://api.frankfurter.dev/v1/latest?base=USD&symbols=EUR,GBP,JPY,CHF'
+    ),
+    fetchJsonWithTimeout<TreasuryResponse>(
+      'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?sort=-record_date&page[size]=5'
+    ),
+  ]);
+
+  // 1. Coinbase Spot
+  const cbPairs: Array<{ pair: string; res: PromiseSettledResult<{ data: CoinbaseSpotResponse; latencyMs: number }> }> = [
+    { pair: 'BTC-USD', res: cbBtc },
+    { pair: 'ETH-USD', res: cbEth },
+    { pair: 'SOL-USD', res: cbSol },
+  ];
+  let cbLatency = 0;
+  let cbSuccess = 0;
+  let cbError: string | undefined;
+
+  for (const item of cbPairs) {
+    if (item.res.status === 'fulfilled') {
+      const amount = Number(item.res.value.data.data?.amount);
+      if (Number.isFinite(amount) && amount > 0) {
+        cbLatency = Math.max(cbLatency, item.res.value.latencyMs);
+        cbSuccess += 1;
+        coinbasePrices[item.pair] = amount;
+        quotes.push({
+          id: `cb-${item.pair.toLowerCase()}`,
+          symbol: item.pair,
+          assetClass: 'Crypto',
+          price: amount,
+          decimals: 2,
+          unitPrefix: '$',
+          sourceName: 'Coinbase Spot API',
+          sourceUrl: 'https://www.coinbase.com/advanced-trade',
+          asOf: fetchedAt,
+        });
+      }
+    } else {
+      cbError = item.res.reason instanceof Error ? item.res.reason.message : 'Request failed';
+    }
+  }
+
+  sources.push({
+    id: 'coinbase',
+    name: 'Coinbase Spot API',
+    status: cbSuccess > 0 ? 'live' : 'unavailable',
+    latencyMs: cbLatency,
+    error: cbSuccess > 0 ? undefined : cbError ?? 'No quotes returned',
+  });
+
+  // 2. CoinGecko Market API
+  if (cgRes.status === 'fulfilled') {
+    const cgData = cgRes.value.data;
+    const mapping: Array<{ id: string; symbol: string; decimals: number }> = [
+      { id: 'bitcoin', symbol: 'BTC-USD', decimals: 2 },
+      { id: 'ethereum', symbol: 'ETH-USD', decimals: 2 },
+      { id: 'solana', symbol: 'SOL-USD', decimals: 2 },
+    ];
+    let cgCount = 0;
+    for (const entry of mapping) {
+      const row = cgData[entry.id];
+      if (row && typeof row.usd === 'number' && row.usd > 0) {
+        cgCount += 1;
+        coingeckoPrices[entry.symbol] = row.usd;
+        const ts = row.last_updated_at
+          ? new Date(row.last_updated_at * 1000).toISOString()
+          : fetchedAt;
+        quotes.push({
+          id: `cg-${entry.id}`,
+          symbol: `${entry.symbol} (Ref)`,
+          assetClass: 'Crypto',
+          price: row.usd,
+          decimals: entry.decimals,
+          unitPrefix: '$',
+          change24hPct:
+            typeof row.usd_24h_change === 'number' ? Math.round(row.usd_24h_change * 100) / 100 : null,
+          sourceName: 'CoinGecko API',
+          sourceUrl: 'https://www.coingecko.com/',
+          asOf: ts,
+        });
+      }
+    }
+    sources.push({
+      id: 'coingecko',
+      name: 'CoinGecko Market API',
+      status: cgCount > 0 ? 'live' : 'unavailable',
+      latencyMs: cgRes.value.latencyMs,
+      error: cgCount > 0 ? undefined : 'No quotes returned',
+    });
+  } else {
+    sources.push({
+      id: 'coingecko',
+      name: 'CoinGecko Market API',
+      status: 'unavailable',
+      latencyMs: 0,
+      error: cgRes.reason instanceof Error ? cgRes.reason.message : 'Request failed',
+    });
+  }
+
+  // 3. Frankfurter / European Central Bank FX Reference Rates
+  if (fxRes.status === 'fulfilled' && fxRes.value.data.rates) {
+    const rates = fxRes.value.data.rates;
+    const fxDate = fxRes.value.data.date ?? fetchedAt;
+    let fxCount = 0;
+
+    if (typeof rates.EUR === 'number' && rates.EUR > 0) {
+      fxCount += 1;
+      quotes.push({
+        id: 'ecb-eur-usd',
+        symbol: 'EUR/USD',
+        assetClass: 'FX',
+        price: Math.round((1 / rates.EUR) * 10000) / 10000,
+        decimals: 4,
+        sourceName: 'ECB (Frankfurter)',
+        sourceUrl: 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html',
+        asOf: fxDate,
+      });
+    }
+    if (typeof rates.GBP === 'number' && rates.GBP > 0) {
+      fxCount += 1;
+      quotes.push({
+        id: 'ecb-gbp-usd',
+        symbol: 'GBP/USD',
+        assetClass: 'FX',
+        price: Math.round((1 / rates.GBP) * 10000) / 10000,
+        decimals: 4,
+        sourceName: 'ECB (Frankfurter)',
+        sourceUrl: 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html',
+        asOf: fxDate,
+      });
+    }
+    if (typeof rates.JPY === 'number' && rates.JPY > 0) {
+      fxCount += 1;
+      quotes.push({
+        id: 'ecb-usd-jpy',
+        symbol: 'USD/JPY',
+        assetClass: 'FX',
+        price: Math.round(rates.JPY * 100) / 100,
+        decimals: 2,
+        sourceName: 'ECB (Frankfurter)',
+        sourceUrl: 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html',
+        asOf: fxDate,
+      });
+    }
+    if (typeof rates.CHF === 'number' && rates.CHF > 0) {
+      fxCount += 1;
+      quotes.push({
+        id: 'ecb-usd-chf',
+        symbol: 'USD/CHF',
+        assetClass: 'FX',
+        price: Math.round(rates.CHF * 10000) / 10000,
+        decimals: 4,
+        sourceName: 'ECB (Frankfurter)',
+        sourceUrl: 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html',
+        asOf: fxDate,
+      });
+    }
+
+    sources.push({
+      id: 'ecb-fx',
+      name: 'ECB FX Reference (Frankfurter)',
+      status: fxCount > 0 ? 'live' : 'unavailable',
+      latencyMs: fxRes.value.latencyMs,
+    });
+  } else {
+    sources.push({
+      id: 'ecb-fx',
+      name: 'ECB FX Reference (Frankfurter)',
+      status: 'unavailable',
+      latencyMs: 0,
+      error: fxRes.status === 'rejected' && fxRes.reason instanceof Error ? fxRes.reason.message : 'Request failed',
+    });
+  }
+
+  // 4. U.S. Department of the Treasury Fiscal Data
+  if (trRes.status === 'fulfilled' && Array.isArray(trRes.value.data.data)) {
+    const rows = trRes.value.data.data;
+    const wanted = ['Treasury Bills', 'Treasury Notes', 'Treasury Bonds'];
+    let trCount = 0;
+
+    for (const row of rows) {
+      const desc = row.security_desc ?? '';
+      const rate = Number(row.avg_interest_rate_amt);
+      if (wanted.includes(desc) && Number.isFinite(rate)) {
+        trCount += 1;
+        quotes.push({
+          id: `ust-${desc.toLowerCase().replace(/\s+/g, '-')}`,
+          symbol: `US ${desc}`,
+          assetClass: 'Rates',
+          price: rate,
+          decimals: 3,
+          unitSuffix: '%',
+          sourceName: 'U.S. Treasury Fiscal Data',
+          sourceUrl: 'https://fiscaldata.treasury.gov/datasets/average-interest-rates-treasury-securities/',
+          asOf: row.record_date ?? fetchedAt,
+        });
+      }
+    }
+
+    sources.push({
+      id: 'us-treasury',
+      name: 'U.S. Treasury Fiscal Data',
+      status: trCount > 0 ? 'live' : 'unavailable',
+      latencyMs: trRes.value.latencyMs,
+    });
+  } else {
+    sources.push({
+      id: 'us-treasury',
+      name: 'U.S. Treasury Fiscal Data',
+      status: 'unavailable',
+      latencyMs: 0,
+      error: trRes.status === 'rejected' && trRes.reason instanceof Error ? trRes.reason.message : 'Request failed',
+    });
+  }
+
+  // Cross-venue spreads (Coinbase vs CoinGecko)
+  const spreads: CrossVenueSpread[] = [];
+  for (const symbol of ['BTC-USD', 'ETH-USD', 'SOL-USD']) {
+    const cb = coinbasePrices[symbol];
+    const cg = coingeckoPrices[symbol];
+    if (cb && cg) {
+      const bps = computeSpreadBps(cb, cg);
+      if (bps !== null) {
+        spreads.push({
+          symbol,
+          primarySource: 'Coinbase',
+          primaryPrice: cb,
+          secondarySource: 'CoinGecko',
+          secondaryPrice: cg,
+          spreadBps: bps,
+        });
+      }
+    }
+  }
+
+  const snapshot: LiveMarketSnapshot = {
+    fetchedAt,
+    quotes,
+    spreads,
+    sources,
+  };
+
+  cachedSnapshot = {
+    data: snapshot,
+    expiresAt: now + CACHE_TTL_MS,
+  };
+
+  return snapshot;
+}
+
+export function summarizeSnapshotForPrompt(snapshot: LiveMarketSnapshot): string {
+  const quoteLines = snapshot.quotes
+    .slice(0, 12)
+    .map((q) => `- ${q.symbol}: ${q.unitPrefix ?? ''}${q.price}${q.unitSuffix ?? ''} (${q.sourceName}, as of ${q.asOf})`)
+    .join('\n');
+
+  const spreadLines = snapshot.spreads
+    .map((s) => `- ${s.symbol} cross-venue divergence (${s.primarySource} vs ${s.secondarySource}): ${s.spreadBps} bps`)
+    .join('\n');
+
+  return [
+    `Live Market Snapshot Captured At: ${snapshot.fetchedAt}`,
+    quoteLines || 'No live quotes captured.',
+    spreadLines ? `\nCross-Venue Spreads:\n${spreadLines}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}

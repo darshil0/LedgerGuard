@@ -1,0 +1,381 @@
+import type {
+  CheckStatus,
+  CoverageModule,
+  DashboardMetrics,
+  FailureSeverityTier,
+  QaAnalysisRequest,
+  QaAssertion,
+  QaReport,
+  ScreenCategory,
+  SeverityBreakdownItem,
+  SeverityBreakdownResult,
+  SeverityFindingItem,
+} from './types.ts';
+
+export function computeReportStatus(assertions: QaAssertion[]): {
+  status: CheckStatus;
+  passCount: number;
+  warningCount: number;
+  failCount: number;
+} {
+  let passCount = 0;
+  let warningCount = 0;
+  let failCount = 0;
+
+  for (const item of assertions) {
+    if (item.status === 'passed') passCount += 1;
+    else if (item.status === 'warning') warningCount += 1;
+    else if (item.status === 'failed') failCount += 1;
+  }
+
+  const status: CheckStatus =
+    failCount > 0 ? 'failed' : warningCount > 0 ? 'warning' : 'passed';
+
+  return { status, passCount, warningCount, failCount };
+}
+
+export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] {
+  const spec = req.specification;
+  const specLower = spec.toLowerCase();
+  const assertions: QaAssertion[] = [];
+
+  if (req.suites.includes('precision')) {
+    const usesUnsafeFloat =
+      /\b(parseFloat|toFixed)\b/.test(spec) ||
+      /\b0\.1\s*\+\s*0\.2\b/.test(spec) ||
+      /\bnumber\s*\*\s*\d+\.\d+/i.test(spec);
+    const usesSafeDecimal =
+      /\b(decimal|big\.?js|bignumber|bigint|cents|minorunits|bps|integer)\b/i.test(spec);
+
+    assertions.push({
+      id: 'static-prec-01',
+      ruleCode: 'FIN-PREC-001',
+      title: 'Fixed-point / integer minor-unit currency arithmetic',
+      suite: 'precision',
+      status: usesUnsafeFloat && !usesSafeDecimal ? 'failed' : usesSafeDecimal ? 'passed' : 'warning',
+      severity: usesUnsafeFloat && !usesSafeDecimal ? 'critical' : 'medium',
+      expected: 'Monetary and tick calculations use BigInt minor units, Decimal, or explicit rounding modes.',
+      actual:
+        usesUnsafeFloat && !usesSafeDecimal
+          ? 'Detected floating-point conversion or unguarded toFixed() formatting in screen specification.'
+          : usesSafeDecimal
+          ? 'Specification references fixed-point, Decimal, or minor-unit integer math.'
+          : 'No explicit decimal/rounding library specified for monetary fields.',
+      remediation:
+        'Represent currency amounts in integer minor units or Decimal.js with explicit ROUND_HALF_EVEN / tick-size quantization before display.',
+    });
+  }
+
+  if (req.suites.includes('guardrails')) {
+    const isTransactional =
+      req.category === 'Order Execution' ||
+      req.category === 'Ledger & Settlement' ||
+      req.category === 'Margin & Risk';
+    const hasIdempotencyOrConfirm =
+      /\b(idempoten|confirm|two-step|modal|review|disable|debounce|lock)\b/i.test(specLower);
+
+    assertions.push({
+      id: 'static-guard-01',
+      ruleCode: 'FIN-GRD-002',
+      title: 'Double-submit protection & execution confirmation guardrail',
+      suite: 'guardrails',
+      status: !isTransactional || hasIdempotencyOrConfirm ? 'passed' : 'failed',
+      severity: isTransactional && !hasIdempotencyOrConfirm ? 'critical' : 'low',
+      expected: 'Transactional submissions require confirmation state and idempotency key or in-flight button lock.',
+      actual: hasIdempotencyOrConfirm
+        ? 'Specification includes confirmation or idempotency guardrails.'
+        : 'Transactional workflow lacks explicit idempotency key or confirmation step.',
+      remediation:
+        'Generate a per-intent UUID idempotency key, disable the submit trigger while pending, and require an explicit confirmation summary for irreversible actions.',
+    });
+  }
+
+  if (req.suites.includes('compliance')) {
+    const hasDisclosures =
+      /\b(fee|commission|slippage|disclosure|apr|risk|terms|spread|cutoff)\b/i.test(specLower);
+
+    assertions.push({
+      id: 'static-comp-01',
+      ruleCode: 'FIN-CMP-003',
+      title: 'Fee, slippage, and regulatory disclosure visibility',
+      suite: 'compliance',
+      status: hasDisclosures ? 'passed' : 'warning',
+      severity: 'high',
+      expected: 'Estimated fees, spread/slippage, or settlement cutoff disclosures appear prior to commit.',
+      actual: hasDisclosures
+        ? 'Fee, slippage, or regulatory disclosure elements are defined in the specification.'
+        : 'No explicit fee, slippage, or regulatory disclosure text found in specification.',
+      remediation:
+        'Render an itemized fee and estimated execution cost summary adjacent to the primary action button before submission.',
+    });
+  }
+
+  if (req.suites.includes('accessibility')) {
+    const hasA11yTokens =
+      /\b(tabular-nums|aria-|label|contrast|wcag|keyboard|focus|screen reader)\b/i.test(specLower);
+
+    assertions.push({
+      id: 'static-a11y-01',
+      ruleCode: 'FIN-A11Y-004',
+      title: 'Tabular numerals & non-color semantic status indicators',
+      suite: 'accessibility',
+      status: hasA11yTokens ? 'passed' : 'warning',
+      severity: 'medium',
+      expected: 'Numeric columns use tabular-nums and PnL/risk states include text or icon labels alongside color.',
+      actual: hasA11yTokens
+        ? 'Specification explicitly calls out accessibility or tabular numeral rules.'
+        : 'Specification omits explicit tabular-nums, ARIA status, or color-blind labeling guarantees.',
+      remediation:
+        'Apply font-variant-numeric: tabular-nums on all numeric cells and pair red/green PnL colors with +/- prefixes or explicit status text.',
+    });
+  }
+
+  if (req.suites.includes('edge-cases')) {
+    const hasBounds =
+      /\b(min|max|zero|negative|empty|stale|timeout|offline|nan|limit|insufficient)\b/i.test(
+        specLower
+      );
+
+    assertions.push({
+      id: 'static-edge-01',
+      ruleCode: 'FIN-EDGE-005',
+      title: 'Boundary, stale-quote, and insufficient-balance state handling',
+      suite: 'edge-cases',
+      status: hasBounds ? 'passed' : 'warning',
+      severity: 'high',
+      expected: 'Screen explicitly blocks <= 0 quantities, NaN inputs, stale quotes, and insufficient funds.',
+      actual: hasBounds
+        ? 'Boundary or failure-mode states are addressed in specification.'
+        : 'No boundary checks for zero/negative values, NaN, or stale market feeds detected.',
+      remediation:
+        'Validate numeric inputs > 0 against min/max lot bounds, block submission on NaN, and display an explicit stale-feed warning if quote age exceeds threshold.',
+    });
+  }
+
+  return assertions;
+}
+
+export function computeDashboardMetrics(
+  reports: QaReport[],
+  coverageModules: CoverageModule[]
+): DashboardMetrics {
+  const totalReports = reports.length;
+  let totalAssertions = 0;
+  let passedAssertions = 0;
+  let warningAssertions = 0;
+  let failedAssertions = 0;
+  let criticalFailures = 0;
+  let totalDuration = 0;
+
+  for (const report of reports) {
+    totalAssertions += report.assertions.length;
+    passedAssertions += report.passCount;
+    warningAssertions += report.warningCount;
+    failedAssertions += report.failCount;
+    totalDuration += report.durationMs;
+
+    for (const assertion of report.assertions) {
+      if (assertion.status === 'failed' && assertion.severity === 'critical') {
+        criticalFailures += 1;
+      }
+    }
+  }
+
+  const overallPassRate =
+    totalAssertions > 0 ? Math.round((passedAssertions / totalAssertions) * 1000) / 10 : 0;
+
+  const meanDurationMs = totalReports > 0 ? Math.round(totalDuration / totalReports) : 0;
+
+  const averageBranchCoverage =
+    coverageModules.length > 0
+      ? Math.round(
+          (coverageModules.reduce((acc, mod) => acc + mod.branchCoverage, 0) /
+            coverageModules.length) *
+            10
+        ) / 10
+      : 0;
+
+  return {
+    totalReports,
+    overallPassRate,
+    criticalFailures,
+    averageBranchCoverage,
+    meanDurationMs,
+    totalAssertions,
+    passedAssertions,
+    warningAssertions,
+    failedAssertions,
+  };
+}
+
+export function filterReports(
+  reports: QaReport[],
+  query: string,
+  statusFilter: 'all' | CheckStatus,
+  categoryFilter: 'all' | ScreenCategory
+): QaReport[] {
+  const normalizedQuery = query.trim().toLowerCase();
+
+  return reports.filter((report) => {
+    if (statusFilter !== 'all' && report.status !== statusFilter) {
+      return false;
+    }
+    if (categoryFilter !== 'all' && report.category !== categoryFilter) {
+      return false;
+    }
+    if (!normalizedQuery) {
+      return true;
+    }
+
+    const haystack = [
+      report.screenName,
+      report.category,
+      report.summary,
+      report.targetRoute ?? '',
+      ...report.assertions.map((a) => `${a.ruleCode} ${a.title}`),
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    return haystack.includes(normalizedQuery);
+  });
+}
+
+export function calculateCoverageStats(modules: CoverageModule[]): {
+  avgStatements: number;
+  avgBranches: number;
+  avgInvariants: number;
+  totalTestsPassing: number;
+  totalTests: number;
+  uncoveredInvariantsCount: number;
+} {
+  if (modules.length === 0) {
+    return {
+      avgStatements: 0,
+      avgBranches: 0,
+      avgInvariants: 0,
+      totalTestsPassing: 0,
+      totalTests: 0,
+      uncoveredInvariantsCount: 0,
+    };
+  }
+
+  const count = modules.length;
+  const avgStatements =
+    Math.round((modules.reduce((s, m) => s + m.statementCoverage, 0) / count) * 10) / 10;
+  const avgBranches =
+    Math.round((modules.reduce((s, m) => s + m.branchCoverage, 0) / count) * 10) / 10;
+  const avgInvariants =
+    Math.round((modules.reduce((s, m) => s + m.invariantCoverage, 0) / count) * 10) / 10;
+
+  const totalTestsPassing = modules.reduce((s, m) => s + m.testsPassing, 0);
+  const totalTests = modules.reduce((s, m) => s + m.testsTotal, 0);
+  const uncoveredInvariantsCount = modules.reduce(
+    (s, m) => s + m.invariants.filter((inv) => !inv.covered).length,
+    0
+  );
+
+  return {
+    avgStatements,
+    avgBranches,
+    avgInvariants,
+    totalTestsPassing,
+    totalTests,
+    uncoveredInvariantsCount,
+  };
+}
+
+export function classifyAssertionSeverityTier(
+  assertion: Pick<QaAssertion, 'status' | 'severity'>
+): FailureSeverityTier | null {
+  if (assertion.status === 'passed') {
+    return null;
+  }
+
+  if (assertion.status === 'failed') {
+    if (assertion.severity === 'critical' || assertion.severity === 'high') {
+      return 'Critical';
+    }
+    if (assertion.severity === 'medium') {
+      return 'Warning';
+    }
+    return 'Info';
+  }
+
+  // assertion.status === 'warning'
+  if (assertion.severity === 'critical') {
+    return 'Critical';
+  }
+  if (assertion.severity === 'low') {
+    return 'Info';
+  }
+  return 'Warning';
+}
+
+export function computeSeverityBreakdown(
+  reports: QaReport[],
+  includeWarnings = true
+): SeverityBreakdownResult {
+  const orderedTiers: FailureSeverityTier[] = ['Critical', 'Warning', 'Info'];
+  const counts: Record<FailureSeverityTier, { count: number; failedCount: number; warningCount: number }> = {
+    Critical: { count: 0, failedCount: 0, warningCount: 0 },
+    Warning: { count: 0, failedCount: 0, warningCount: 0 },
+    Info: { count: 0, failedCount: 0, warningCount: 0 },
+  };
+  const findings: SeverityFindingItem[] = [];
+
+  for (const report of reports) {
+    for (const assertion of report.assertions) {
+      if (assertion.status === 'passed') continue;
+      if (!includeWarnings && assertion.status !== 'failed') continue;
+
+      const tier = classifyAssertionSeverityTier(assertion);
+      if (!tier) continue;
+
+      counts[tier].count += 1;
+      if (assertion.status === 'failed') {
+        counts[tier].failedCount += 1;
+      } else {
+        counts[tier].warningCount += 1;
+      }
+
+      findings.push({
+        reportId: report.id,
+        screenName: report.screenName,
+        category: report.category,
+        assertion,
+        tier,
+      });
+    }
+  }
+
+  const tierRank: Record<FailureSeverityTier, number> = {
+    Critical: 0,
+    Warning: 1,
+    Info: 2,
+  };
+  findings.sort((a, b) => {
+    const rankDiff = tierRank[a.tier] - tierRank[b.tier];
+    if (rankDiff !== 0) return rankDiff;
+    if (a.assertion.status !== b.assertion.status) {
+      return a.assertion.status === 'failed' ? -1 : 1;
+    }
+    return a.assertion.ruleCode.localeCompare(b.assertion.ruleCode);
+  });
+
+  const totalIssues = orderedTiers.reduce((sum, t) => sum + counts[t].count, 0);
+
+  const tiers: SeverityBreakdownItem[] = orderedTiers.map((tier) => ({
+    tier,
+    count: counts[tier].count,
+    failedCount: counts[tier].failedCount,
+    warningCount: counts[tier].warningCount,
+    percentage: totalIssues > 0 ? Math.round((counts[tier].count / totalIssues) * 1000) / 10 : 0,
+  }));
+
+  return {
+    totalIssues,
+    tiers,
+    findings,
+  };
+}

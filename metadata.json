@@ -1,0 +1,8 @@
+{
+  "name": "LedgerGuard QA",
+  "description": "AI-powered QA dashboard for validating trading and financial application screens, precision math, and test coverage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
