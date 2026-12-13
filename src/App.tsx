@@ -1,21 +1,27 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CoverageView } from './components/CoverageView.tsx';
-import { LandingPage } from './components/LandingPage.tsx';
-import { MarketFeedView } from './components/MarketFeedView.tsx';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuthentication } from './components/AccessGate.tsx';
 import type { QaRunnerPrefill } from './components/MarketFeedView.tsx';
-import { OverviewView } from './components/OverviewView.tsx';
-import { ReportsView } from './components/ReportsView.tsx';
 import type { RuleSearchTrigger } from './components/ReportsView.tsx';
-import { RunCheckView } from './components/RunCheckView.tsx';
-import { WorkspaceShell } from './components/WorkspaceShell.tsx';
 import type { WorkspaceTab } from './components/WorkspaceShell.tsx';
 import { isSafeHttpUrl } from './lib/marketUtils.ts';
 import { SAMPLE_COVERAGE_MODULES, SAMPLE_REPORTS } from './lib/sampleData.ts';
 import type { LiveMarketSnapshot, QaReport } from './lib/types.ts';
 import { isValidTargetRoute } from './lib/validation.ts';
+import { readJsonResponse } from './lib/api.ts';
 
-const CUSTOM_REPORTS_STORAGE_KEY = 'ledgerguard_custom_reports_v1';
+const LandingPage = lazy(() => import('./components/LandingPage.tsx').then((m) => ({ default: m.LandingPage })));
+const OverviewView = lazy(() => import('./components/OverviewView.tsx').then((m) => ({ default: m.OverviewView })));
+const MarketFeedView = lazy(() => import('./components/MarketFeedView.tsx').then((m) => ({ default: m.MarketFeedView })));
+const ReportsView = lazy(() => import('./components/ReportsView.tsx').then((m) => ({ default: m.ReportsView })));
+const RunCheckView = lazy(() => import('./components/RunCheckView.tsx').then((m) => ({ default: m.RunCheckView })));
+const CoverageView = lazy(() => import('./components/CoverageView.tsx').then((m) => ({ default: m.CoverageView })));
+const WorkspaceShell = lazy(() => import('./components/WorkspaceShell.tsx').then((m) => ({ default: m.WorkspaceShell })));
+
+const CUSTOM_REPORTS_STORAGE_KEY = 'ledgerguard_custom_reports_v2';
+const LEGACY_CUSTOM_REPORTS_STORAGE_KEY = 'ledgerguard_custom_reports_v1';
 const THEME_STORAGE_KEY = 'ledgerguard_theme_v1';
+const MAX_STORED_REPORTS = 100;
+const MAX_STORED_REPORTS_CHARS = 2_000_000;
 
 function readInitialAutostart(): boolean {
   if (typeof window === 'undefined') return false;
@@ -38,7 +44,8 @@ function isValidStoredAssertion(item: unknown): boolean {
       a.severity === 'low') &&
     typeof a.expected === 'string' &&
     typeof a.actual === 'string' &&
-    typeof a.remediation === 'string'
+    typeof a.remediation === 'string' &&
+    (a.source === undefined || a.source === 'static' || a.source === 'gemini')
   );
 }
 
@@ -56,6 +63,7 @@ function isValidStoredReport(item: unknown): item is QaReport {
     typeof r.durationMs === 'number' &&
     typeof r.executedAt === 'string' &&
     typeof r.summary === 'string' &&
+    (r.source === 'sample' || r.source === 'gemini' || r.source === 'static' || r.source === 'mixed') &&
     Array.isArray(r.assertions) &&
     r.assertions.every(isValidStoredAssertion)
   );
@@ -64,11 +72,13 @@ function isValidStoredReport(item: unknown): item is QaReport {
 function readStoredCustomReports(): QaReport[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(CUSTOM_REPORTS_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(CUSTOM_REPORTS_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_CUSTOM_REPORTS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isValidStoredReport).map((report) => ({
+    return parsed.filter(isValidStoredReport).slice(0, MAX_STORED_REPORTS).map((report) => ({
       ...report,
       targetRoute:
         typeof report.targetRoute === 'string' && isValidTargetRoute(report.targetRoute)
@@ -85,11 +95,13 @@ function readStoredCustomReports(): QaReport[] {
         : undefined,
     }));
   } catch {
+    console.error('Stored QA reports could not be read; ignoring invalid browser storage.');
     return [];
   }
 }
 
 export default function App() {
+  const { signOut } = useAuthentication();
   const [inWorkspace, setInWorkspace] = useState<boolean>(readInitialAutostart);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [customReports, setCustomReports] = useState<QaReport[]>(readStoredCustomReports);
@@ -98,8 +110,11 @@ export default function App() {
   );
   const [isDark, setIsDark] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
-    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light') return false;
+    try {
+      if (window.localStorage.getItem(THEME_STORAGE_KEY) === 'light') return false;
+    } catch (error) {
+      console.warn('Theme preference could not be read from local storage.', error);
+    }
     return true;
   });
 
@@ -109,6 +124,17 @@ export default function App() {
   const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
   const [runnerPrefill, setRunnerPrefill] = useState<QaRunnerPrefill | null>(null);
   const [ruleSearchTrigger, setRuleSearchTrigger] = useState<RuleSearchTrigger | null>(null);
+  const [storageNotice, setStorageNotice] = useState<string | null>(null);
+  const marketRequestController = useRef<AbortController | null>(null);
+
+  useEffect(
+    () => () => {
+      const controller = marketRequestController.current;
+      marketRequestController.current = null;
+      controller?.abort('unmounted');
+    },
+    []
+  );
 
   useEffect(() => {
     const root = document.documentElement;
@@ -120,38 +146,77 @@ export default function App() {
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light');
     } catch {
-      // Ignore storage errors
+      setStorageNotice('Theme preference could not be saved in this browser.');
     }
   }, [isDark]);
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(CUSTOM_REPORTS_STORAGE_KEY, JSON.stringify(customReports));
-    } catch {
-      // Ignore storage quota errors
+      let boundedReports = customReports.slice(0, MAX_STORED_REPORTS);
+      let serialized = JSON.stringify(boundedReports);
+      while (serialized.length > MAX_STORED_REPORTS_CHARS && boundedReports.length > 1) {
+        boundedReports = boundedReports.slice(0, -1);
+        serialized = JSON.stringify(boundedReports);
+      }
+      if (serialized.length > MAX_STORED_REPORTS_CHARS) {
+        throw new Error('The latest QA report exceeds the local storage limit and was not persisted.');
+      }
+      window.localStorage.setItem(CUSTOM_REPORTS_STORAGE_KEY, serialized);
+      window.localStorage.removeItem(LEGACY_CUSTOM_REPORTS_STORAGE_KEY);
+      setStorageNotice(
+        boundedReports.length < customReports.length
+          ? `Only the newest ${boundedReports.length} reports fit within the browser storage limit.`
+          : null
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Browser storage failed.';
+      setStorageNotice(`Reports could not be fully saved: ${message}`);
     }
   }, [customReports]);
 
   const fetchMarketSnapshot = useCallback(async (force = false) => {
     setIsLoadingMarket(true);
     setMarketError(null);
+    marketRequestController.current?.abort('superseded');
+    const controller = new AbortController();
+    marketRequestController.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 12_000);
     try {
       const url = force ? '/api/market/snapshot?refresh=1' : '/api/market/snapshot';
-      const response = await fetch(url);
-      const body = (await response.json()) as {
+      const response = await fetch(url, { signal: controller.signal });
+      const body = await readJsonResponse<{
         snapshot?: LiveMarketSnapshot;
         error?: string;
-      };
+      }>(response);
+      if (marketRequestController.current !== controller) return;
       if (!response.ok || !body.snapshot) {
         setMarketError(body.error ?? 'Unable to load live market snapshot.');
         return;
       }
       setMarketSnapshot(body.snapshot);
-    } catch {
-      setMarketError('Network error while fetching live market feeds.');
+    } catch (error) {
+      if (marketRequestController.current === controller) {
+        setMarketError(
+          controller.signal.aborted
+            ? controller.signal.reason === 'timeout'
+              ? 'Market feed request timed out.'
+              : 'Market feed request was cancelled.'
+            : error instanceof Error
+              ? error.message
+              : 'Unable to fetch live market feeds.'
+        );
+      }
     } finally {
-      setIsLoadingMarket(false);
+      window.clearTimeout(timeoutId);
+      if (marketRequestController.current === controller) {
+        marketRequestController.current = null;
+        setIsLoadingMarket(false);
+      }
     }
+  }, []);
+
+  const cancelMarketSnapshot = useCallback(() => {
+    marketRequestController.current?.abort('user');
   }, []);
 
   useEffect(() => {
@@ -164,15 +229,15 @@ export default function App() {
       void fetchMarketSnapshot(false);
     }
     if (geminiConfigured === null) {
-      fetch('/api/health')
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data: { geminiConfigured?: boolean } | null) => {
+      fetch('/api/health', { signal: AbortSignal.timeout(5_000) })
+        .then((res) => readJsonResponse<{ geminiConfigured?: boolean }>(res))
+        .then((data) => {
           if (data && typeof data.geminiConfigured === 'boolean') {
             setGeminiConfigured(data.geminiConfigured);
           }
         })
-        .catch(() => {
-          // Ignore transient health check failure
+        .catch((error: unknown) => {
+          setMarketError(error instanceof Error ? error.message : 'Health check failed.');
         });
     }
   }, [inWorkspace, marketSnapshot, geminiConfigured, fetchMarketSnapshot]);
@@ -181,6 +246,15 @@ export default function App() {
     () => [...customReports, ...SAMPLE_REPORTS],
     [customReports]
   );
+  useEffect(() => {
+    function syncReports(event: StorageEvent) {
+      if (event.key === CUSTOM_REPORTS_STORAGE_KEY || event.key === null) {
+        setCustomReports(readStoredCustomReports());
+      }
+    }
+    window.addEventListener('storage', syncReports);
+    return () => window.removeEventListener('storage', syncReports);
+  }, []);
 
   function handleEnterWorkspace(tab: WorkspaceTab = 'overview', reportId?: string) {
     setInWorkspace(true);
@@ -198,7 +272,7 @@ export default function App() {
 
   function handleReportCreated(newReport: QaReport) {
     setRuleSearchTrigger(null);
-    setCustomReports((prev) => [newReport, ...prev]);
+    setCustomReports((prev) => [newReport, ...prev].slice(0, MAX_STORED_REPORTS));
     setSelectedReportId(newReport.id);
     setActiveTab('reports');
   }
@@ -233,40 +307,45 @@ export default function App() {
     setActiveTab('runner');
   }
 
-  if (!inWorkspace) {
-    return (
-      <LandingPage
-        reports={allReports}
-        isDark={isDark}
-        onToggleTheme={() => setIsDark((d) => !d)}
-        onEnterWorkspace={handleEnterWorkspace}
-      />
-    );
-  }
-
   return (
-    <WorkspaceShell
-      activeTab={activeTab}
-      reportCount={allReports.length}
-      isDark={isDark}
-      onSelectTab={setActiveTab}
-      onToggleTheme={() => setIsDark((d) => !d)}
-      onExitToLanding={() => setInWorkspace(false)}
-    >
-      {activeTab === 'overview' && (
-        <OverviewView
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center text-sm text-slate-500">Loading LedgerGuard…</div>}>
+      {!inWorkspace ? (
+        <LandingPage
           reports={allReports}
-          coverageModules={SAMPLE_COVERAGE_MODULES}
-          marketSnapshot={marketSnapshot}
-          isLoadingMarket={isLoadingMarket}
-          marketError={marketError}
           isDark={isDark}
-          onRefreshMarket={() => void fetchMarketSnapshot(true)}
-          onOpenMarketFeed={() => setActiveTab('market')}
-          onInspectReport={handleInspectReport}
-          onStartNewCheck={() => setActiveTab('runner')}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          onEnterWorkspace={handleEnterWorkspace}
         />
-      )}
+      ) : (
+        <WorkspaceShell
+          activeTab={activeTab}
+          reportCount={allReports.length}
+          isDark={isDark}
+          onSelectTab={setActiveTab}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          onExitToLanding={() => setInWorkspace(false)}
+          onSignOut={() => void signOut()}
+        >
+          {storageNotice && (
+            <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" role="status">
+              {storageNotice}
+            </div>
+          )}
+          {activeTab === 'overview' && (
+            <OverviewView
+              reports={allReports}
+              coverageModules={SAMPLE_COVERAGE_MODULES}
+              marketSnapshot={marketSnapshot}
+              isLoadingMarket={isLoadingMarket}
+              marketError={marketError}
+              isDark={isDark}
+              onRefreshMarket={() => void fetchMarketSnapshot(true)}
+              onCancelMarket={cancelMarketSnapshot}
+              onOpenMarketFeed={() => setActiveTab('market')}
+              onInspectReport={handleInspectReport}
+              onStartNewCheck={() => setActiveTab('runner')}
+            />
+          )}
 
       {activeTab === 'market' && (
         <MarketFeedView
@@ -275,6 +354,7 @@ export default function App() {
           snapshotError={marketError}
           geminiConfigured={geminiConfigured}
           onRefreshSnapshot={(force) => void fetchMarketSnapshot(Boolean(force))}
+          onCancelSnapshot={cancelMarketSnapshot}
           onLaunchQaWithContext={handleLaunchQaWithContext}
         />
       )}
@@ -287,6 +367,7 @@ export default function App() {
           prefillDraft={runnerPrefill}
           onClearPrefill={handleClearPrefill}
           onRefreshMarket={() => void fetchMarketSnapshot(true)}
+          onCancelMarket={cancelMarketSnapshot}
           onReportCreated={handleReportCreated}
         />
       )}
@@ -308,6 +389,8 @@ export default function App() {
           onFindRuleInReports={handleFindRuleInReports}
         />
       )}
-    </WorkspaceShell>
+        </WorkspaceShell>
+      )}
+    </Suspense>
   );
 }
