@@ -577,23 +577,25 @@ export function MarketFeedView({
                   </p>
                 )}
 
-                {brief.groundingSources.length > 0 && (
+                {brief.groundingSources.filter((src) => isSafeHttpUrl(src.uri)).length > 0 && (
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                     <span className="font-medium text-slate-700 dark:text-slate-300">
                       Verified Grounding Sources:
                     </span>
-                    {brief.groundingSources.map((src) => (
-                      <a
-                        key={src.uri}
-                        href={src.uri}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline underline-offset-4"
-                      >
-                        <span>{src.title}</span>
-                        <ArrowUpRight className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      </a>
-                    ))}
+                    {brief.groundingSources
+                      .filter((src) => isSafeHttpUrl(src.uri))
+                      .map((src) => (
+                        <a
+                          key={src.uri}
+                          href={src.uri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline underline-offset-4"
+                        >
+                          <span>{src.title}</span>
+                          <ArrowUpRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        </a>
+                      ))}
                   </div>
                 )}
               </div>

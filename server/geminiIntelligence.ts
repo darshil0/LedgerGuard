@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import type { GenerateContentResponse } from '@google/genai';
 import { formatQuoteValue, sanitizeGroundingSources } from '../src/lib/marketUtils.ts';
+import { sanitizeText } from '../src/lib/validation.ts';
 import type {
   GeminiIntelligenceBrief,
   GroundingSource,
@@ -186,21 +187,25 @@ export async function generateGeminiIntelligence(
     : feedSources;
 
   const searchQueries = Array.isArray(groundingMetadata?.webSearchQueries)
-    ? groundingMetadata.webSearchQueries.filter((q): q is string => typeof q === 'string')
+    ? groundingMetadata.webSearchQueries
+        .filter((q): q is string => typeof q === 'string')
+        .map((q) => sanitizeText(q).slice(0, 120))
+        .filter(Boolean)
+        .slice(0, 8)
     : [];
 
   const parsed = tryParseJsonBrief(rawText);
   if (parsed && (parsed.headline || parsed.marketSummary)) {
     const watchlist = Array.isArray(parsed.qaWatchlist)
       ? parsed.qaWatchlist.slice(0, 4).map((item) => ({
-          title: (item.title || 'Live market precision check').slice(0, 120),
+          title: (sanitizeText(String(item.title || '')) || 'Live market precision check').slice(0, 120),
           domain: VALID_DOMAINS.has(item.domain as ScreenCategory)
             ? (item.domain as ScreenCategory)
             : 'Order Execution',
           severity: VALID_SEVERITIES.has(item.severity as SeverityLevel)
             ? (item.severity as SeverityLevel)
             : 'medium',
-          detail: (item.detail || 'Verify screen precision against live quote feed.').slice(0, 320),
+          detail: (sanitizeText(String(item.detail || '')) || 'Verify screen precision against live quote feed.').slice(0, 320),
         }))
       : [];
 
@@ -208,8 +213,8 @@ export async function generateGeminiIntelligence(
       generatedAt: new Date().toISOString(),
       focus,
       modelUsed: MODEL_NAME,
-      headline: (parsed.headline || 'Live Financial Market & QA Risk Brief').slice(0, 140),
-      marketSummary: (parsed.marketSummary || rawText).slice(0, 900),
+      headline: (sanitizeText(String(parsed.headline || '')) || 'Live Financial Market & QA Risk Brief').slice(0, 140),
+      marketSummary: (sanitizeText(String(parsed.marketSummary || '')) || sanitizeText(rawText)).slice(0, 900),
       qaWatchlist: watchlist,
       groundingSources,
       searchQueries,
@@ -226,7 +231,7 @@ export async function generateGeminiIntelligence(
     focus,
     modelUsed: MODEL_NAME,
     headline: 'Real-Time Market & Financial QA Intelligence Brief',
-    marketSummary: `${rawText.slice(0, 750)}${refNote}`,
+    marketSummary: `${sanitizeText(rawText).slice(0, 750)}${refNote}`,
     qaWatchlist: [],
     groundingSources,
     searchQueries,

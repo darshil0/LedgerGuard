@@ -20,6 +20,9 @@ export function formatQuoteValue(quote: Pick<MarketQuote, 'price' | 'decimals' |
 export function isSafeHttpUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) {
+      return false;
+    }
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
   } catch {
     return false;

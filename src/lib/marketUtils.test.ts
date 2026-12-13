@@ -26,9 +26,10 @@ test('formatQuoteValue formats prices, decimals, prefixes, and suffixes cleanly'
   );
 });
 
-test('sanitizeGroundingSources blocks non-http(s) URIs and deduplicates URLs', () => {
+test('sanitizeGroundingSources blocks non-http(s) URIs, embedded credentials, and deduplicates URLs', () => {
   const sources = sanitizeGroundingSources([
     { web: { uri: 'javascript:alert(1)', title: 'Evil' } },
+    { web: { uri: 'https://user:secret@www.reuters.com/markets', title: 'Credentialed' } },
     { web: { uri: 'https://www.reuters.com/markets', title: 'Reuters Markets' } },
     { web: { uri: 'https://www.reuters.com/markets', title: 'Duplicate' } },
     { web: { uri: 'https://home.treasury.gov/', title: 'U.S. Treasury' } },
@@ -38,4 +39,6 @@ test('sanitizeGroundingSources blocks non-http(s) URIs and deduplicates URLs', (
   assert.equal(sources[0].uri, 'https://www.reuters.com/markets');
   assert.equal(sources[1].title, 'U.S. Treasury');
   assert.equal(isSafeHttpUrl('data:text/html,x'), false);
+  assert.equal(isSafeHttpUrl('https://user:pass@example.com/feed'), false);
+  assert.equal(isSafeHttpUrl('https://token@example.com/feed'), false);
 });

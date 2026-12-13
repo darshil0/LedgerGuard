@@ -14,7 +14,12 @@ import {
   runStaticFinancialChecks,
 } from './qaEngine.ts';
 import { SAMPLE_COVERAGE_MODULES, SAMPLE_REPORTS } from './sampleData.ts';
-import { isValidTargetRoute, validateQaRequest } from './validation.ts';
+import {
+  hasValidImageMagicBytes,
+  intelligenceRequestSchema,
+  isValidTargetRoute,
+  validateQaRequest,
+} from './validation.ts';
 import type { QaAssertion } from './types.ts';
 
 test('validateQaRequest rejects invalid routes and short specs', () => {
@@ -271,4 +276,54 @@ test('filterReportsWithAssertions searches by rule code, screen name, severity, 
   });
   assert.equal(unmatched.length, 0);
 });
+
+test('hasValidImageMagicBytes and validateQaRequest reject spoofed image payloads and credentialed routes', () => {
+  const validPngBase64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+  ]).toString('base64');
+  const validJpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64');
+  const validWebpBase64 = Buffer.from('RIFF\x24\x00\x00\x00WEBP', 'binary').toString('base64');
+  const spoofedSvgBase64 = Buffer.from('<svg onload="alert(1)"></svg>', 'utf8').toString('base64');
+
+  assert.equal(hasValidImageMagicBytes(validPngBase64, 'image/png'), true);
+  assert.equal(hasValidImageMagicBytes(validJpegBase64, 'image/jpeg'), true);
+  assert.equal(hasValidImageMagicBytes(validWebpBase64, 'image/webp'), true);
+  assert.equal(hasValidImageMagicBytes(spoofedSvgBase64, 'image/png'), false);
+  assert.equal(hasValidImageMagicBytes(validJpegBase64, 'image/png'), false);
+
+  assert.equal(isValidTargetRoute('https://user:secret@staging.broker.example/orders'), false);
+
+  const spoofedReq = validateQaRequest({
+    screenName: 'Margin Screen',
+    category: 'Margin & Risk',
+    environment: 'Staging',
+    targetRoute: 'https://user:pass@broker.example/margin',
+    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
+    suites: ['precision'],
+    screenshotBase64: spoofedSvgBase64,
+    screenshotMimeType: 'image/png',
+  });
+  assert.equal(spoofedReq.success, false);
+  if (!spoofedReq.success) {
+    assert.ok(spoofedReq.fieldErrors.screenshotBase64);
+    assert.ok(spoofedReq.fieldErrors.targetRoute);
+  }
+
+  const acceptedReq = validateQaRequest({
+    screenName: 'Margin Screen',
+    category: 'Margin & Risk',
+    environment: 'Staging',
+    targetRoute: '/margin/monitor',
+    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
+    suites: ['precision'],
+    screenshotBase64: validPngBase64,
+    screenshotMimeType: 'image/png',
+  });
+  assert.equal(acceptedReq.success, true);
+
+  assert.equal(intelligenceRequestSchema.safeParse({ focus: 'fx-margin', refresh: false }).success, true);
+  assert.equal(intelligenceRequestSchema.safeParse({ focus: 'fx-margin', extra: 'bad' }).success, false);
+  assert.equal(intelligenceRequestSchema.safeParse({ focus: 'invalid' }).success, false);
+});
+
 

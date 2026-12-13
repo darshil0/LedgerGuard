@@ -1,8 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSecurityHeaders } from '../server.ts';
+import type { AddressInfo } from 'node:net';
+import http from 'node:http';
+import {
+  buildSecurityHeaders,
+  createApp,
+  isSameOriginRequest,
+  sanitizeErrorForLog,
+} from '../server.ts';
+import { SlidingWindowRateLimiter } from './rateLimit.ts';
 
-test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, and permissions policies', () => {
+test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, cross-domain, and permissions policies', () => {
   const prodHeaders = buildSecurityHeaders(true);
   assert.equal(prodHeaders['X-Content-Type-Options'], 'nosniff');
   assert.equal(prodHeaders['Referrer-Policy'], 'strict-origin-when-cross-origin');
@@ -10,9 +18,160 @@ test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, and permissio
     prodHeaders['Permissions-Policy'],
     'camera=(), microphone=(), geolocation=(), payment=()'
   );
+  assert.equal(prodHeaders['X-Permitted-Cross-Domain-Policies'], 'none');
+  assert.equal(prodHeaders['Cross-Origin-Resource-Policy'], 'same-origin');
   assert.ok(prodHeaders['Content-Security-Policy'].includes("default-src 'self'"));
   assert.ok(prodHeaders['Content-Security-Policy'].includes("script-src 'self'"));
   assert.ok(prodHeaders['Content-Security-Policy'].includes("object-src 'none'"));
   // Ensure we do not block iframe preview embedding
   assert.equal(prodHeaders['X-Frame-Options'], undefined);
 });
+
+test('sanitizeErrorForLog redacts query keys, tokens, secrets, and bearer headers', () => {
+  const raw =
+    'Fetch failed for https://generativelanguage.googleapis.com/v1?key=AIzaSecret123&token=tok999 with Authorization: Bearer eyJhbGciOi.secret.sig';
+  const redacted = sanitizeErrorForLog(raw);
+  assert.ok(!redacted.includes('AIzaSecret123'));
+  assert.ok(!redacted.includes('tok999'));
+  assert.ok(!redacted.includes('eyJhbGciOi.secret.sig'));
+  assert.ok(redacted.includes('key=[REDACTED]'));
+  assert.ok(redacted.includes('token=[REDACTED]'));
+  assert.ok(redacted.includes('Bearer [REDACTED]'));
+});
+
+test('isSameOriginRequest blocks cross-site fetches and mismatched origins', () => {
+  assert.equal(
+    isSameOriginRequest({ headers: { host: 'localhost:3000', origin: 'http://localhost:3000' } }),
+    true
+  );
+  assert.equal(
+    isSameOriginRequest({
+      headers: {
+        host: 'internal:3000',
+        'x-forwarded-host': 'app.preview.example',
+        origin: 'https://app.preview.example',
+      },
+    }),
+    true
+  );
+  assert.equal(
+    isSameOriginRequest({ headers: { host: 'localhost:3000', origin: 'https://evil.example' } }),
+    false
+  );
+  assert.equal(
+    isSameOriginRequest({
+      headers: {
+        host: 'localhost:3000',
+        origin: 'http://localhost:3000',
+        'sec-fetch-site': 'cross-site',
+      },
+    }),
+    false
+  );
+  assert.equal(
+    isSameOriginRequest({ headers: { host: 'localhost:3000', origin: 'not-a-valid-url' } }),
+    false
+  );
+});
+
+test('SlidingWindowRateLimiter enforces maxRequests and recovers after window elapses', () => {
+  const limiter = new SlidingWindowRateLimiter(1000, 2);
+  const t0 = 10_000;
+
+  assert.equal(limiter.check('1.2.3.4', t0).allowed, true);
+  assert.equal(limiter.check('1.2.3.4', t0 + 100).allowed, true);
+  const blocked = limiter.check('1.2.3.4', t0 + 200);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.remaining, 0);
+  assert.ok(blocked.retryAfterSeconds >= 1);
+
+  const recovered = limiter.check('1.2.3.4', t0 + 1200);
+  assert.equal(recovered.allowed, true);
+});
+
+test('createApp blocks cross-origin, non-JSON, invalid schema, oversized, and rate-limited requests', async () => {
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // 1. Health check includes security headers and no-store
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('cache-control'), 'no-store');
+    assert.equal(healthRes.headers.get('x-permitted-cross-domain-policies'), 'none');
+
+    // 2. Cross-origin POST blocked with 403
+    const crossOriginRes = await fetch(`${baseUrl}/api/market/intelligence`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://evil.example',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ focus: 'all' }),
+    });
+    assert.equal(crossOriginRes.status, 403);
+
+    // 3. Non-JSON POST (e.g., text/plain CSRF form) blocked with 415
+    const nonJsonRes = await fetch(`${baseUrl}/api/qa/analyze`, {
+      method: 'POST',
+      headers: {
+        Origin: baseUrl,
+        'Content-Type': 'text/plain',
+      },
+      body: 'not json',
+    });
+    assert.equal(nonJsonRes.status, 415);
+
+    // 4. Invalid intelligence focus returns 400
+    const badFocusRes = await fetch(`${baseUrl}/api/market/intelligence`, {
+      method: 'POST',
+      headers: {
+        Origin: baseUrl,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ focus: 'arbitrary-prompt-override' }),
+    });
+    assert.equal(badFocusRes.status, 400);
+
+    // 5. Oversized payload on /api/market/intelligence (>32kb) returns 413
+    const oversizedRes = await fetch(`${baseUrl}/api/market/intelligence`, {
+      method: 'POST',
+      headers: {
+        Origin: baseUrl,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ focus: 'all', pad: 'a'.repeat(40_000) }),
+    });
+    assert.equal(oversizedRes.status, 413);
+
+    // 6. Rate limiter triggers 429 after 15 requests on AI endpoints (4 already sent above)
+    let got429 = false;
+    let retryAfterHeader: string | null = null;
+    for (let i = 0; i < 15; i += 1) {
+      const res = await fetch(`${baseUrl}/api/qa/analyze`, {
+        method: 'POST',
+        headers: {
+          Origin: baseUrl,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ screenName: 'x' }),
+      });
+      if (res.status === 429) {
+        got429 = true;
+        retryAfterHeader = res.headers.get('retry-after');
+        break;
+      }
+    }
+    assert.equal(got429, true);
+    assert.ok(retryAfterHeader && Number(retryAfterHeader) >= 1);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+

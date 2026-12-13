@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { generateGeminiIntelligence } from './server/geminiIntelligence.ts';
 import { analyzeFinancialScreen, GeminiConfigError, isGeminiConfigured } from './server/geminiQa.ts';
 import { fetchLiveMarketSnapshot } from './server/marketData.ts';
-import { intelligenceFocusSchema, validateQaRequest } from './src/lib/validation.ts';
+import { createRateLimitMiddleware } from './server/rateLimit.ts';
+import { intelligenceRequestSchema, validateQaRequest } from './src/lib/validation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,8 +36,67 @@ export function buildSecurityHeaders(production: boolean): Record<string, string
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
     'X-DNS-Prefetch-Control': 'off',
+    'X-Permitted-Cross-Domain-Policies': 'none',
     'Cross-Origin-Resource-Policy': 'same-origin',
   };
+}
+
+export function sanitizeErrorForLog(rawMessage: string): string {
+  return rawMessage
+    .replace(/([?&](?:key|api_key|token|secret)=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
+    .slice(0, 300);
+}
+
+export function isSameOriginRequest(req: Pick<Request, 'headers'>): boolean {
+  const fetchSite = req.headers['sec-fetch-site'];
+  if (typeof fetchSite === 'string' && fetchSite.toLowerCase() === 'cross-site') {
+    return false;
+  }
+
+  const origin = req.headers.origin;
+  if (!origin) {
+    return true;
+  }
+
+  try {
+    const parsedOrigin = new URL(origin);
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+      return false;
+    }
+
+    const forwardedHost = req.headers['x-forwarded-host'];
+    const rawHost =
+      typeof forwardedHost === 'string' && forwardedHost.trim()
+        ? forwardedHost.split(',')[0].trim()
+        : typeof req.headers.host === 'string'
+          ? req.headers.host.trim()
+          : '';
+
+    if (!rawHost) {
+      return false;
+    }
+
+    return parsedOrigin.host.toLowerCase() === rawHost.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function requireJsonAndSameOrigin(req: Request, res: Response, next: NextFunction): void {
+  if (!isSameOriginRequest(req)) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(403).json({ error: 'Cross-origin requests are not permitted.' });
+    return;
+  }
+
+  if (!req.is('application/json')) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(415).json({ error: 'Content-Type must be application/json.' });
+    return;
+  }
+
+  next();
 }
 
 export function createApp() {
@@ -55,7 +115,17 @@ export function createApp() {
     next();
   });
 
-  app.use(express.json({ limit: '6mb' }));
+  const snapshotLimiter = createRateLimitMiddleware({
+    windowMs: 60_000,
+    maxRequests: 60,
+    message: 'Too many market feed requests. Wait a moment before refreshing.',
+  });
+
+  const aiLimiter = createRateLimitMiddleware({
+    windowMs: 60_000,
+    maxRequests: 15,
+    message: 'Rate limit reached for AI verification requests. Wait a minute and retry.',
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -65,7 +135,7 @@ export function createApp() {
     });
   });
 
-  app.get('/api/market/snapshot', async (req: Request, res: Response) => {
+  app.get('/api/market/snapshot', snapshotLimiter, async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const forceRefresh = req.query.refresh === '1';
@@ -73,129 +143,146 @@ export function createApp() {
       res.status(200).json({ snapshot });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unable to fetch market feeds.';
-      console.error('[Market Snapshot Error]', msg);
+      console.error('[Market Snapshot Error]', sanitizeErrorForLog(msg));
       res.status(502).json({ error: 'Unable to fetch live market snapshot right now.' });
     }
   });
 
-  app.post('/api/market/intelligence', async (req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const parsedFocus = intelligenceFocusSchema.safeParse(req.body?.focus ?? 'all');
-    if (!parsedFocus.success) {
-      res.status(400).json({ error: 'Select a valid intelligence focus area.' });
-      return;
-    }
-
-    try {
-      const snapshot = await fetchLiveMarketSnapshot(Boolean(req.body?.refresh));
-      const brief = await generateGeminiIntelligence(parsedFocus.data, snapshot);
-      res.status(200).json({ brief, snapshot });
-    } catch (error) {
-      if (error instanceof GeminiConfigError) {
-        res.status(error.statusCode).json({ error: error.message });
-        return;
-      }
-      const rawMsg = error instanceof Error ? error.message : 'Unexpected intelligence failure.';
-      if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
-        res.status(403).json({
-          error:
-            'Gemini API key was rejected. Verify GEMINI_API_KEY in Settings > Secrets and try again.',
-        });
-        return;
-      }
-      if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
-        res.status(429).json({
-          error: 'Gemini API rate limit reached. Wait a moment before refreshing intelligence.',
-        });
-        return;
-      }
-      if (rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE')) {
-        res.status(503).json({
-          error: 'Gemini intelligence model is experiencing temporary high demand. Please retry shortly.',
-        });
+  app.post(
+    '/api/market/intelligence',
+    aiLimiter,
+    requireJsonAndSameOrigin,
+    express.json({ limit: '32kb' }),
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const parsedBody = intelligenceRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Select a valid intelligence focus area.' });
         return;
       }
 
-      console.error('[Market Intelligence Error]', rawMsg);
-      res.status(502).json({
-        error: 'Unable to generate real-time Gemini intelligence right now.',
-      });
-    }
-  });
-
-  app.post('/api/qa/analyze', async (req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-
-    const validation = validateQaRequest(req.body);
-    if (!validation.success) {
-      res.status(400).json({
-        error: validation.message,
-        fieldErrors: validation.fieldErrors,
-      });
-      return;
-    }
-
-    try {
-      let liveSnapshot = null;
-      if (validation.data.includeLiveMarketContext !== false) {
-        try {
-          liveSnapshot = await fetchLiveMarketSnapshot(false);
-        } catch {
-          // Non-fatal: continue QA audit even if external market APIs time out
+      try {
+        const snapshot = await fetchLiveMarketSnapshot(parsedBody.data.refresh);
+        const brief = await generateGeminiIntelligence(parsedBody.data.focus, snapshot);
+        res.status(200).json({ brief, snapshot });
+      } catch (error) {
+        if (error instanceof GeminiConfigError) {
+          res.status(error.statusCode).json({ error: error.message });
+          return;
         }
-      }
-      const report = await analyzeFinancialScreen(validation.data, liveSnapshot);
-      res.status(200).json({ report });
-    } catch (error) {
-      if (error instanceof GeminiConfigError) {
-        res.status(error.statusCode).json({ error: error.message });
-        return;
-      }
+        const rawMsg = error instanceof Error ? error.message : 'Unexpected intelligence failure.';
+        if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
+          res.status(403).json({
+            error:
+              'Gemini API key was rejected. Verify GEMINI_API_KEY in Settings > Secrets and try again.',
+          });
+          return;
+        }
+        if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
+          res.status(429).json({
+            error: 'Gemini API rate limit reached. Wait a moment before refreshing intelligence.',
+          });
+          return;
+        }
+        if (rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE')) {
+          res.status(503).json({
+            error: 'Gemini intelligence model is experiencing temporary high demand. Please retry shortly.',
+          });
+          return;
+        }
 
-      const rawMsg = error instanceof Error ? error.message : 'Unexpected analysis failure.';
-      if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
-        res.status(403).json({
-          error:
-            'Gemini API key was rejected. Verify GEMINI_API_KEY in Settings > Secrets and try again.',
+        console.error('[Market Intelligence Error]', sanitizeErrorForLog(rawMsg));
+        res.status(502).json({
+          error: 'Unable to generate real-time Gemini intelligence right now.',
         });
-        return;
       }
-      if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
-        res.status(429).json({
-          error: 'Gemini API rate limit reached. Wait a moment before running another check.',
-        });
-        return;
-      }
-      if (rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE')) {
-        res.status(503).json({
-          error: 'Gemini QA model is experiencing temporary high demand. Please retry shortly.',
-        });
-        return;
-      }
-
-      console.error('[QA Analyze Error]', rawMsg);
-      res.status(502).json({
-        error: 'Unable to complete AI analysis right now. Please try again shortly.',
-      });
     }
-  });
+  );
 
-  // Handle oversized JSON payloads gracefully
-  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  app.post(
+    '/api/qa/analyze',
+    aiLimiter,
+    requireJsonAndSameOrigin,
+    express.json({ limit: '6mb' }),
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+
+      const validation = validateQaRequest(req.body);
+      if (!validation.success) {
+        res.status(400).json({
+          error: validation.message,
+          fieldErrors: validation.fieldErrors,
+        });
+        return;
+      }
+
+      try {
+        let liveSnapshot = null;
+        if (validation.data.includeLiveMarketContext !== false) {
+          try {
+            liveSnapshot = await fetchLiveMarketSnapshot(false);
+          } catch {
+            // Non-fatal: continue QA audit even if external market APIs time out
+          }
+        }
+        const report = await analyzeFinancialScreen(validation.data, liveSnapshot);
+        res.status(200).json({ report });
+      } catch (error) {
+        if (error instanceof GeminiConfigError) {
+          res.status(error.statusCode).json({ error: error.message });
+          return;
+        }
+
+        const rawMsg = error instanceof Error ? error.message : 'Unexpected analysis failure.';
+        if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
+          res.status(403).json({
+            error:
+              'Gemini API key was rejected. Verify GEMINI_API_KEY in Settings > Secrets and try again.',
+          });
+          return;
+        }
+        if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
+          res.status(429).json({
+            error: 'Gemini API rate limit reached. Wait a moment before running another check.',
+          });
+          return;
+        }
+        if (rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE')) {
+          res.status(503).json({
+            error: 'Gemini QA model is experiencing temporary high demand. Please retry shortly.',
+          });
+          return;
+        }
+
+        console.error('[QA Analyze Error]', sanitizeErrorForLog(rawMsg));
+        res.status(502).json({
+          error: 'Unable to complete AI analysis right now. Please try again shortly.',
+        });
+      }
+    }
+  );
+
+  // Handle malformed or oversized JSON payloads and unexpected errors without leaking stack traces
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
     if (
       err &&
       typeof err === 'object' &&
       'type' in err &&
       (err as { type?: string }).type === 'entity.too.large'
     ) {
-      res.status(413).json({ error: 'Request payload exceeds the 6 MB limit.' });
+      res.status(413).json({ error: 'Request payload exceeds the allowed size limit.' });
       return;
     }
     if (err instanceof SyntaxError) {
       res.status(400).json({ error: 'Malformed JSON request body.' });
       return;
     }
-    next(err);
+    console.error(
+      '[Unhandled Server Error]',
+      sanitizeErrorForLog(err instanceof Error ? err.message : String(err))
+    );
+    res.status(500).json({ error: 'Internal server error.' });
   });
 
   return app;
@@ -236,7 +323,7 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   startServer().catch((err) => {
-    console.error('Failed to start server:', err);
+    console.error('Failed to start server:', sanitizeErrorForLog(String(err)));
     process.exit(1);
   });
 }

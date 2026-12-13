@@ -9,8 +9,10 @@ import type { RuleSearchTrigger } from './components/ReportsView.tsx';
 import { RunCheckView } from './components/RunCheckView.tsx';
 import { WorkspaceShell } from './components/WorkspaceShell.tsx';
 import type { WorkspaceTab } from './components/WorkspaceShell.tsx';
+import { isSafeHttpUrl } from './lib/marketUtils.ts';
 import { SAMPLE_COVERAGE_MODULES, SAMPLE_REPORTS } from './lib/sampleData.ts';
 import type { LiveMarketSnapshot, QaReport } from './lib/types.ts';
+import { isValidTargetRoute } from './lib/validation.ts';
 
 const CUSTOM_REPORTS_STORAGE_KEY = 'ledgerguard_custom_reports_v1';
 const THEME_STORAGE_KEY = 'ledgerguard_theme_v1';
@@ -21,6 +23,25 @@ function readInitialAutostart(): boolean {
   return params.get('autostart') === '1';
 }
 
+function isValidStoredAssertion(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false;
+  const a = item as Record<string, unknown>;
+  return (
+    typeof a.id === 'string' &&
+    typeof a.ruleCode === 'string' &&
+    typeof a.title === 'string' &&
+    typeof a.suite === 'string' &&
+    (a.status === 'passed' || a.status === 'warning' || a.status === 'failed') &&
+    (a.severity === 'critical' ||
+      a.severity === 'high' ||
+      a.severity === 'medium' ||
+      a.severity === 'low') &&
+    typeof a.expected === 'string' &&
+    typeof a.actual === 'string' &&
+    typeof a.remediation === 'string'
+  );
+}
+
 function isValidStoredReport(item: unknown): item is QaReport {
   if (!item || typeof item !== 'object') return false;
   const r = item as Record<string, unknown>;
@@ -28,8 +49,15 @@ function isValidStoredReport(item: unknown): item is QaReport {
     typeof r.id === 'string' &&
     typeof r.screenName === 'string' &&
     typeof r.category === 'string' &&
-    typeof r.status === 'string' &&
-    Array.isArray(r.assertions)
+    (r.status === 'passed' || r.status === 'warning' || r.status === 'failed') &&
+    typeof r.passCount === 'number' &&
+    typeof r.warningCount === 'number' &&
+    typeof r.failCount === 'number' &&
+    typeof r.durationMs === 'number' &&
+    typeof r.executedAt === 'string' &&
+    typeof r.summary === 'string' &&
+    Array.isArray(r.assertions) &&
+    r.assertions.every(isValidStoredAssertion)
   );
 }
 
@@ -39,7 +67,23 @@ function readStoredCustomReports(): QaReport[] {
     const raw = window.localStorage.getItem(CUSTOM_REPORTS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.filter(isValidStoredReport) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isValidStoredReport).map((report) => ({
+      ...report,
+      targetRoute:
+        typeof report.targetRoute === 'string' && isValidTargetRoute(report.targetRoute)
+          ? report.targetRoute
+          : undefined,
+      groundingSources: Array.isArray(report.groundingSources)
+        ? report.groundingSources.filter(
+            (s) =>
+              s &&
+              typeof s.title === 'string' &&
+              typeof s.uri === 'string' &&
+              isSafeHttpUrl(s.uri)
+          )
+        : undefined,
+    }));
   } catch {
     return [];
   }

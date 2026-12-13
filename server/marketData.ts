@@ -7,7 +7,16 @@ import type {
 } from '../src/lib/types.ts';
 
 const CACHE_TTL_MS = 15_000;
-let cachedSnapshot: { data: LiveMarketSnapshot; expiresAt: number } | null = null;
+const MIN_FORCE_REFRESH_INTERVAL_MS = 5_000;
+let cachedSnapshot: { data: LiveMarketSnapshot; fetchedAtMs: number; expiresAt: number } | null = null;
+let inFlightSnapshotPromise: Promise<LiveMarketSnapshot> | null = null;
+
+function sanitizeDateLabel(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F<>]/g, '').trim();
+  if (!cleaned || cleaned.length > 40) return fallback;
+  return cleaned;
+}
 
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 5500): Promise<{ data: T; latencyMs: number }> {
   const started = Date.now();
@@ -16,11 +25,17 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 5500): Promise<{
       Accept: 'application/json',
       'User-Agent': 'LedgerGuard-QA/1.0',
     },
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
 
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
+  }
+
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    throw new Error('Upstream response was not JSON');
   }
 
   const data = (await res.json()) as T;
@@ -54,11 +69,30 @@ interface TreasuryResponse {
 
 export async function fetchLiveMarketSnapshot(forceRefresh = false): Promise<LiveMarketSnapshot> {
   const now = Date.now();
-  if (!forceRefresh && cachedSnapshot && now < cachedSnapshot.expiresAt) {
-    return cachedSnapshot.data;
+  if (cachedSnapshot) {
+    const withinNormalTtl = !forceRefresh && now < cachedSnapshot.expiresAt;
+    const withinForceCooldown =
+      forceRefresh && now - cachedSnapshot.fetchedAtMs < MIN_FORCE_REFRESH_INTERVAL_MS;
+    if (withinNormalTtl || withinForceCooldown) {
+      return cachedSnapshot.data;
+    }
   }
 
-  const fetchedAt = new Date().toISOString();
+  if (inFlightSnapshotPromise) {
+    return inFlightSnapshotPromise;
+  }
+
+  inFlightSnapshotPromise = collectLiveMarketSnapshot();
+  try {
+    return await inFlightSnapshotPromise;
+  } finally {
+    inFlightSnapshotPromise = null;
+  }
+}
+
+async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
+  const now = Date.now();
+  const fetchedAt = new Date(now).toISOString();
   const quotes: MarketQuote[] = [];
   const sources: MarketFeedSourceStatus[] = [];
   const coinbasePrices: Record<string, number> = {};
@@ -173,7 +207,7 @@ export async function fetchLiveMarketSnapshot(forceRefresh = false): Promise<Liv
   // 3. Frankfurter / European Central Bank FX Reference Rates
   if (fxRes.status === 'fulfilled' && fxRes.value.data.rates) {
     const rates = fxRes.value.data.rates;
-    const fxDate = fxRes.value.data.date ?? fetchedAt;
+    const fxDate = sanitizeDateLabel(fxRes.value.data.date, fetchedAt);
     let fxCount = 0;
 
     if (typeof rates.EUR === 'number' && rates.EUR > 0) {
@@ -265,7 +299,7 @@ export async function fetchLiveMarketSnapshot(forceRefresh = false): Promise<Liv
           unitSuffix: '%',
           sourceName: 'U.S. Treasury Fiscal Data',
           sourceUrl: 'https://fiscaldata.treasury.gov/datasets/average-interest-rates-treasury-securities/',
-          asOf: row.record_date ?? fetchedAt,
+          asOf: sanitizeDateLabel(row.record_date, fetchedAt),
         });
       }
     }
@@ -315,6 +349,7 @@ export async function fetchLiveMarketSnapshot(forceRefresh = false): Promise<Liv
 
   cachedSnapshot = {
     data: snapshot,
+    fetchedAtMs: now,
     expiresAt: now + CACHE_TTL_MS,
   };
 

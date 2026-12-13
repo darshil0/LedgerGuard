@@ -17,8 +17,10 @@ test('formatReportAsJson produces pretty-printed valid JSON matching report', ()
   assert.equal(parsed.assertions.length, report.assertions.length);
 });
 
-test('escapeCsvCell neutralizes spreadsheet formula prefixes and escapes quotes', () => {
+test('escapeCsvCell neutralizes spreadsheet formula prefixes including leading whitespace and escapes quotes', () => {
   assert.equal(escapeCsvCell('=CMD("calc")'), '"\'=CMD(""calc"")"');
+  assert.equal(escapeCsvCell('  =CMD("calc")'), '"\'  =CMD(""calc"")"');
+  assert.equal(escapeCsvCell('\t+SUM(A1:A2)'), '"\'\t+SUM(A1:A2)"');
   assert.equal(escapeCsvCell('+SUM(A1:A2)'), '"\'+SUM(A1:A2)"');
   assert.equal(escapeCsvCell('-100'), '"\'-100"');
   assert.equal(escapeCsvCell('@malicious'), '"\'@malicious"');
