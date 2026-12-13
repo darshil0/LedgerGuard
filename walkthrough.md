@@ -1,5 +1,7 @@
 # Security Summary
 
+> Historical baseline: this walkthrough records seven findings handled in an earlier pass. It is not a complete or current accounting of the broader audit; see `CHANGELOG.md` and `README.md` for current controls. No test, build, or dependency-audit result should be inferred from this historical document.
+
 **Reviewed Files**: 19
 **Issues Resolved**: 7
 
@@ -19,7 +21,7 @@
 |---|---|---|
 | API Keys & Secrets | `server/geminiQa.ts`, `server/geminiIntelligence.ts`, `.env.example` | `GEMINI_API_KEY` is read exclusively from server `process.env`, omitted from all client bundles and `.env.example`, and stripped from error logs via `sanitizeErrorForLog`. |
 | Security Headers & Preview Embedding | `server.ts` | Enforces strict `Content-Security-Policy` (`object-src 'none'`, `base-uri 'self'`, `form-action 'self'`), `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `X-Permitted-Cross-Domain-Policies: none`, `Cross-Origin-Resource-Policy: same-origin`, and `Cache-Control: no-store` on API routes without breaking preview iframe embedding. |
-| Dependency Supply Chain | `package.json`, `bun.lock` | `bun audit` across all 300 resolved packages reported 0 vulnerabilities. |
+| Dependency Supply Chain | `package.json`, `bun.lock` | Dependency vulnerabilities have not been independently re-audited in the current worktree. Run `bun audit` after installing the locked dependencies. |
 | Safe Rendering & HTML Sinks | `src/` | Static inspection confirmed 0 uses of `dangerouslySetInnerHTML`, `innerHTML`, `eval`, or shell execution across the codebase; React text bindings handle all report and market copy safely. |
 
 ## PoC Verification

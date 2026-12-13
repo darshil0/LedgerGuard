@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Password-Gated Workspace (`server/auth.ts`, `src/components/AccessGate.tsx`)**:
+  - Added a fail-closed single-password login backed by HMAC-signed, expiring HttpOnly cookies; production cookies use `SameSite=None; Secure` for AI Studio iframe support, while development cookies use `SameSite=Strict`.
+  - Added public session probe and same-origin login/logout endpoints, plus authentication and sign-in rate limiting on protected routes.
+- **Privacy, Provenance & Request Traceability**:
+  - Added Luhn-validated card-number, SSN, and labelled account-identifier redaction before Gemini submission, plus request IDs and input/prompt hashes on AI-generated reports.
+  - Added assertion/report provenance labels for static, Gemini, mixed, and bundled sample data, with sample records excluded from live dashboard KPIs.
+- **Bounded Client Requests and Local Report Storage**:
+  - Added explicit cancellation and timeouts for QA, market refresh, and intelligence requests, and surfaced non-JSON proxy responses as actionable errors.
+  - Added v1 report-storage migration, cross-tab reconciliation, a 100-report/2 MB limit, and visible storage failure notices.
+- **Automated CI Workflow (`.github/workflows/ci.yml`)**: Added frozen-lockfile install, TypeScript checking, tests, and production client build to pushes and pull requests.
 - **Multi-Criteria Search & Filtering (`ReportsView`, `src/lib/qaEngine.ts`, `CoverageView`)**:
   - Added unified search across rule codes, screen names, target routes, assertion titles, expected/observed details, and remediation notes.
   - Added combinable filters for assertion status (`all`, `failed`, `warning`, `passed`), severity (`critical`, `high`, `medium`, `low`), financial domain category, and QA check suite (`filterReportsWithAssertions`, `flattenFilteredAssertions`).
@@ -15,14 +25,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Added sliding-window rate limiters (`15/min` on AI endpoints, `60/min` on market snapshots) returning `429` and `Retry-After`.
   - Added a 5-second force-refresh cooldown and single-flight request coalescing (`inFlightSnapshotPromise`) for upstream market fetches.
   - Added `isSameOriginRequest` and `requireJsonAndSameOrigin` middleware (`403` cross-origin, `415` non-JSON) and strict `intelligenceRequestSchema` validation.
-- **Security Audit Documentation (`walkthrough.md`)**: Documented the full security review summary, safeguard inventory, and step-by-step verification traces.
+- **Historical Security Notes (`walkthrough.md`)**: Recorded the original baseline review findings and verification traces; the document is explicitly marked as historical.
 - **Interactive Recharts Severity Visualization (`SeverityBreakdownChart`)**: Added an interactive Recharts breakdown of QA assertion failures and warnings by severity tier (**Critical**, **Warning**, **Info**) on the Overview dashboard (`OverviewView`), supporting Bar and Donut chart modes, custom theme-aware tooltips, clickable bars/slices/legend filters, and one-click drill-down to matching audit reports.
 - **Severity Aggregation Logic (`src/lib/qaEngine.ts`)**: Added `classifyAssertionSeverityTier` and `computeSeverityBreakdown` pure functions along with unit test coverage in `src/lib/qaEngine.test.ts`.
-- **Expanded Automated Test Suite**: Expanded coverage to 25 unit and HTTP integration tests across `server/securityHeaders.test.ts`, `src/lib/qaEngine.test.ts`, `src/lib/marketUtils.test.ts`, and `src/lib/reportExport.test.ts`, including negation-aware static checks and same-origin enforcement.
+- **Expanded Automated Test Suite**: Added focused unit and HTTP integration coverage across authentication, financial QA rules, market data, exports, and server security controls.
 
 ### Changed
+- **Authentication and Deployment Requirements**:
+  - Documented required access/session secrets and `TRUST_PROXY_HOPS`; proxy trust now accepts explicit zero, defaults to zero, and HSTS is enabled only when Express considers the request secure.
+  - Set cross-origin resource policy to `cross-origin` while retaining a restrictive `frame-ancestors` allowlist, and configured production session cookies for the embedded AI Studio origin.
+  - Requires Node.js `>=22.18` for the production TypeScript entry point; shutdown now closes both the HTTP listener and Vite middleware.
+- **Market, Coverage, and Screenshot Accuracy**:
+  - Labels ECB values as daily reference data and U.S. Treasury values as average interest rates, applies freshness checks before spreads, avoids premature rounding, and errors when every upstream feed fails.
+  - Displays unavailable statement/branch aggregates as N/A when raw denominators are missing and weights invariant coverage by invariant counts.
+  - Validates decoded PNG/JPEG/WebP structure and dimensions (40 MP maximum); screenshot submission requires an explicit confirmation of manual sensitive-data removal (no OCR redaction is claimed).
+- **Static QA Semantics**: Requires explicit positive safeguard descriptions rather than keyword mentions, treats negation as absence, and omits transactional guardrail assertions for non-transactional categories.
 - **Runtime & Package Metadata**:
-  - Renamed the package to `ledgerguard`, promoted the package version to `1.0.0`, and declared Node.js `>=22`.
+  - Renamed the package to `ledgerguard`, promoted the package version to `1.0.0`, and declared Node.js `>=22.18`.
   - Removed unused `esbuild` and `autoprefixer` dependencies that could conflict with Vite package resolution.
   - Replaced the Unix-only `clean` script with a cross-platform Node.js implementation and enabled strict TypeScript checking.
 - **Gemini Runtime Configuration**:
@@ -42,6 +61,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Documentation (`README.md`, `CHANGELOG.md`)**: Reorganized `README.md` with clear sections, updated project file trees, API limits/guards, multi-criteria filtering docs, and verified security controls.
 
 ### Fixed
+- **Unauthenticated Request Resource Use**: Authenticates protected API requests before JSON body parsing or quota-consuming rate-limit accounting.
+- **Forwarded-Header Trust**: Stops using an untrusted `X-Forwarded-Proto` header to enable HSTS and supports the documented `TRUST_PROXY_HOPS=0` configuration.
+- **Dashboard Empty-State Accuracy**: Shows N/A rather than a misleading 0% pass rate, zero blockers, or 0-second latency before user-generated audit data exists; labels high-severity blockers consistently.
 - **False-Positive Static Checks**: Expanded guardrail, disclosure, accessibility, precision, and boundary keyword matching to recognize variants such as `idempotency`, `confirmation`, `fees`, `limits`, and `labels`.
 - **Negation Handling**: Prevented static rules from passing when specifications explicitly state `no`, `not`, `never`, `without`, `missing`, or `lacks` for the required safeguard.
 - **Severity Consistency**: Aligned warning classification so `critical` warnings remain **Warning** findings rather than being promoted inconsistently to **Critical**.

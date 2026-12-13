@@ -1,14 +1,33 @@
 import 'dotenv/config';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateGeminiIntelligence } from './server/geminiIntelligence.ts';
-import { analyzeFinancialScreen, GeminiConfigError, isGeminiConfigured } from './server/geminiQa.ts';
+import {
+  analyzeFinancialScreen,
+  isGeminiConfigured,
+  validateGeminiModelAtStartup,
+} from './server/geminiQa.ts';
 import { fetchLiveMarketSnapshot } from './server/marketData.ts';
 import { createRateLimitMiddleware } from './server/rateLimit.ts';
 import { intelligenceRequestSchema, validateQaRequest } from './src/lib/validation.ts';
+import {
+  clearSessionCookie,
+  createAuthenticationMiddleware,
+  createSessionToken,
+  hasValidSession,
+  readAuthConfig,
+  setSessionCookie,
+  verifyAccessPassword,
+} from './server/auth.ts';
+import type { AuthConfig } from './server/auth.ts';
+import { sendGeminiErrorResponse } from './server/geminiErrors.ts';
+import { sanitizeErrorForLog } from './server/logging.ts';
+
+export { sanitizeErrorForLog } from './server/logging.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,6 +47,7 @@ export function buildSecurityHeaders(production: boolean): Record<string, string
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
+    "frame-ancestors 'self' https://aistudio.google.com",
   ].join('; ');
 
   return {
@@ -37,15 +57,8 @@ export function buildSecurityHeaders(production: boolean): Record<string, string
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
     'X-DNS-Prefetch-Control': 'off',
     'X-Permitted-Cross-Domain-Policies': 'none',
-    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
   };
-}
-
-export function sanitizeErrorForLog(rawMessage: string): string {
-  return rawMessage
-    .replace(/([?&](?:key|api_key|token|secret)=)[^&\s]+/gi, '$1[REDACTED]')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
-    .slice(0, 300);
 }
 
 export function isSameOriginRequest(req: Pick<Request, 'headers'>): boolean {
@@ -65,13 +78,7 @@ export function isSameOriginRequest(req: Pick<Request, 'headers'>): boolean {
       return false;
     }
 
-    const forwardedHost = req.headers['x-forwarded-host'];
-    const rawHost =
-      typeof forwardedHost === 'string' && forwardedHost.trim()
-        ? forwardedHost.split(',')[0].trim()
-        : typeof req.headers.host === 'string'
-          ? req.headers.host.trim()
-          : '';
+    const rawHost = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
 
     if (!rawHost) {
       return false;
@@ -99,17 +106,35 @@ function requireJsonAndSameOrigin(req: Request, res: Response, next: NextFunctio
   next();
 }
 
-export function createApp() {
+export interface AppOptions {
+  authConfig?: AuthConfig | null;
+}
+
+export function getTrustProxyHops(raw = process.env.TRUST_PROXY_HOPS): number {
+  if (!raw) return 0;
+  const hops = Number(raw);
+  if (!Number.isInteger(hops) || hops < 0 || hops > 5) {
+    throw new Error('TRUST_PROXY_HOPS must be an integer from 0 to 5.');
+  }
+  return hops;
+}
+
+export function createApp(options: AppOptions = {}) {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  app.set('trust proxy', getTrustProxyHops());
+  const authConfig = options.authConfig === undefined ? readAuthConfig() : options.authConfig;
+  const requireAuthenticated = createAuthenticationMiddleware(authConfig);
 
   const securityHeaders = buildSecurityHeaders(isProduction);
   app.use((req: Request, res: Response, next: NextFunction) => {
+    const requestId = randomUUID();
+    res.locals.requestId = requestId;
+    res.setHeader('X-Request-Id', requestId);
     for (const [header, value] of Object.entries(securityHeaders)) {
       res.setHeader(header, value);
     }
-    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    if (req.secure) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
     next();
@@ -127,7 +152,55 @@ export function createApp() {
     message: 'Rate limit reached for AI verification requests. Wait a minute and retry.',
   });
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  const authLimiter = createRateLimitMiddleware({
+    windowMs: 60_000,
+    maxRequests: 10,
+    message: 'Too many sign-in attempts. Wait a minute before trying again.',
+  });
+
+  app.get('/api/auth/session', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured: Boolean(authConfig),
+      authenticated: Boolean(authConfig && hasValidSession(req, authConfig)),
+    });
+  });
+
+  app.post(
+    '/api/auth/login',
+    authLimiter,
+    requireJsonAndSameOrigin,
+    express.json({ limit: '4kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!authConfig) {
+        res.status(503).json({
+          error: 'Access protection is not configured. Set LEDGERGUARD_ACCESS_PASSWORD and LEDGERGUARD_SESSION_SECRET.',
+        });
+        return;
+      }
+      if (!verifyAccessPassword(req.body?.password, authConfig)) {
+        res.status(401).json({ error: 'The access password is incorrect.' });
+        return;
+      }
+      const token = createSessionToken(authConfig.sessionSecret);
+      setSessionCookie(res, token, process.env.NODE_ENV === 'production');
+      res.status(200).json({ authenticated: true });
+    }
+  );
+
+  app.post(
+    '/api/auth/logout',
+    requireJsonAndSameOrigin,
+    express.json({ limit: '1kb' }),
+    (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      clearSessionCookie(res, process.env.NODE_ENV === 'production');
+      res.status(200).json({ authenticated: false });
+    }
+  );
+
+  app.get('/api/health', requireAuthenticated, (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       status: 'ok',
@@ -135,7 +208,7 @@ export function createApp() {
     });
   });
 
-  app.get('/api/market/snapshot', snapshotLimiter, async (req: Request, res: Response) => {
+  app.get('/api/market/snapshot', requireAuthenticated, snapshotLimiter, async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const forceRefresh = req.query.refresh === '1';
@@ -150,6 +223,7 @@ export function createApp() {
 
   app.post(
     '/api/market/intelligence',
+    requireAuthenticated,
     aiLimiter,
     requireJsonAndSameOrigin,
     express.json({ limit: '32kb' }),
@@ -166,41 +240,14 @@ export function createApp() {
         const brief = await generateGeminiIntelligence(parsedBody.data.focus, snapshot);
         res.status(200).json({ brief, snapshot });
       } catch (error) {
-        if (error instanceof GeminiConfigError) {
-          res.status(error.statusCode).json({ error: error.message });
-          return;
-        }
-        const rawMsg = error instanceof Error ? error.message : 'Unexpected intelligence failure.';
-        if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
-          res.status(403).json({
-            error:
-              'Gemini API key was rejected. Verify GEMINI_API_KEY in Settings > Secrets and try again.',
-          });
-          return;
-        }
-        if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
-          res.status(429).json({
-            error: 'Gemini API rate limit reached. Wait a moment before refreshing intelligence.',
-          });
-          return;
-        }
-        if (rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE')) {
-          res.status(503).json({
-            error: 'Gemini intelligence model is experiencing temporary high demand. Please retry shortly.',
-          });
-          return;
-        }
-
-        console.error('[Market Intelligence Error]', sanitizeErrorForLog(rawMsg));
-        res.status(502).json({
-          error: 'Unable to generate real-time Gemini intelligence right now.',
-        });
+        sendGeminiErrorResponse(res, error, 'Market Intelligence');
       }
     }
   );
 
   app.post(
     '/api/qa/analyze',
+    requireAuthenticated,
     aiLimiter,
     requireJsonAndSameOrigin,
     express.json({ limit: '6mb' }),
@@ -225,39 +272,14 @@ export function createApp() {
             // Non-fatal: continue QA audit even if external market APIs time out
           }
         }
-        const report = await analyzeFinancialScreen(validation.data, liveSnapshot);
+        const report = await analyzeFinancialScreen(
+          validation.data,
+          liveSnapshot,
+          String(res.locals.requestId)
+        );
         res.status(200).json({ report });
       } catch (error) {
-        if (error instanceof GeminiConfigError) {
-          res.status(error.statusCode).json({ error: error.message });
-          return;
-        }
-
-        const rawMsg = error instanceof Error ? error.message : 'Unexpected analysis failure.';
-        if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
-          res.status(403).json({
-            error:
-              'Gemini API key was rejected. Verify GEMINI_API_KEY in Settings > Secrets and try again.',
-          });
-          return;
-        }
-        if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
-          res.status(429).json({
-            error: 'Gemini API rate limit reached. Wait a moment before running another check.',
-          });
-          return;
-        }
-        if (rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE')) {
-          res.status(503).json({
-            error: 'Gemini QA model is experiencing temporary high demand. Please retry shortly.',
-          });
-          return;
-        }
-
-        console.error('[QA Analyze Error]', sanitizeErrorForLog(rawMsg));
-        res.status(502).json({
-          error: 'Unable to complete AI analysis right now. Please try again shortly.',
-        });
+        sendGeminiErrorResponse(res, error, 'QA Analyze');
       }
     }
   );
@@ -294,8 +316,15 @@ export function createApp() {
 }
 
 async function startServer() {
+  if (!readAuthConfig()) {
+    throw new Error(
+      'Set LEDGERGUARD_ACCESS_PASSWORD (at least 16 characters) and LEDGERGUARD_SESSION_SECRET (at least 32 characters) before starting.'
+    );
+  }
+  await validateGeminiModelAtStartup();
   const app = createApp();
   const port = Number(process.env.PORT) || 3000;
+  let closeDevServer: (() => Promise<void>) | undefined;
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
@@ -303,6 +332,7 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    closeDevServer = () => vite.close();
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -317,9 +347,34 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  const server = app.listen(port, '0.0.0.0', () => {
     console.log(`LedgerGuard QA server listening on port ${port}`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}; shutting down gracefully.`);
+    const timeout = setTimeout(() => {
+      console.error('Graceful shutdown timed out.');
+      process.exit(1);
+    }, 10_000).unref();
+    const closeHttpServer = new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+    const closeTasks = [closeHttpServer];
+    if (closeDevServer) closeTasks.push(closeDevServer());
+    void Promise.all(closeTasks)
+      .then(() => clearTimeout(timeout))
+      .catch((error: unknown) => {
+        console.error(
+          'Graceful shutdown failed:',
+          sanitizeErrorForLog(error instanceof Error ? error.message : String(error))
+        );
+        process.exitCode = 1;
+        clearTimeout(timeout);
+      });
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 // Only bind listener when executed directly (allows unit testing createApp without port conflicts)
