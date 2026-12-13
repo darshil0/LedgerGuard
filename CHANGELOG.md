@@ -7,9 +7,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Multi-Criteria Search & Filtering (`ReportsView`, `src/lib/qaEngine.ts`, `CoverageView`)**:
+  - Added unified search across rule codes, screen names, target routes, assertion titles, expected/observed details, and remediation notes.
+  - Added combinable filters for assertion status (`all`, `failed`, `warning`, `passed`), severity (`critical`, `high`, `medium`, `low`), financial domain category, and QA check suite (`filterReportsWithAssertions`, `flattenFilteredAssertions`).
+  - Added **By Report** and cross-screen **All Findings** display modes plus deep-linking from `CoverageView` rule badges into `ReportsView`.
+- **Server Rate Limiting & Abuse Controls (`server/rateLimit.ts`, `server.ts`, `server/marketData.ts`)**:
+  - Added sliding-window rate limiters (`15/min` on AI endpoints, `60/min` on market snapshots) returning `429` and `Retry-After`.
+  - Added a 5-second force-refresh cooldown and single-flight request coalescing (`inFlightSnapshotPromise`) for upstream market fetches.
+  - Added `isSameOriginRequest` and `requireJsonAndSameOrigin` middleware (`403` cross-origin, `415` non-JSON) and strict `intelligenceRequestSchema` validation.
+- **Security Audit Documentation (`walkthrough.md`)**: Documented the full security review summary, safeguard inventory, and step-by-step verification traces.
 - **Interactive Recharts Severity Visualization (`SeverityBreakdownChart`)**: Added an interactive Recharts breakdown of QA assertion failures and warnings by severity tier (**Critical**, **Warning**, **Info**) on the Overview dashboard (`OverviewView`), supporting Bar and Donut chart modes, custom theme-aware tooltips, clickable bars/slices/legend filters, and one-click drill-down to matching audit reports.
 - **Severity Aggregation Logic (`src/lib/qaEngine.ts`)**: Added `classifyAssertionSeverityTier` and `computeSeverityBreakdown` pure functions along with unit test coverage in `src/lib/qaEngine.test.ts`.
-- **Documentation (`README.md`, `CHANGELOG.md`)**: Added comprehensive project documentation covering workspace views, Recharts visualizations, live market data sources, server API endpoints, security controls, and test scripts.
+- **Expanded Automated Test Suite**: Grew test coverage to 24 unit and HTTP integration tests across `server/securityHeaders.test.ts`, `src/lib/qaEngine.test.ts`, `src/lib/marketUtils.test.ts`, and `src/lib/reportExport.test.ts`.
+
+### Changed
+- **Hardened Upload, Prompt, URL & Export Safeguards**:
+  - Verified decoded PNG, JPEG, and WebP magic header bytes (`hasValidImageMagicBytes`) in `qaAnalysisRequestSchema`.
+  - Scoped Express JSON limits per route (`32kb` on `/api/market/intelligence`, `6mb` on `/api/qa/analyze`) and added `X-Permitted-Cross-Domain-Policies: none`.
+  - Wrapped untrusted screen metadata and specifications in `<untrusted_screen_metadata>` and `<untrusted_screen_specification>` prompt boundaries (`server/geminiQa.ts`) and added token/key log redaction (`sanitizeErrorForLog`).
+  - Enforced `redirect: 'error'` and JSON `Content-Type` checks on upstream market API fetches (`server/marketData.ts`).
+  - Blocked embedded URL credentials in `isSafeHttpUrl` and `isValidTargetRoute`, filtered `MarketFeedView` grounding links via `isSafeHttpUrl`, hardened `localStorage` report hydration (`src/App.tsx`), and expanded CSV formula escaping to handle leading whitespace (`/^\s*[=+\-@\t\r]/` in `src/lib/reportExport.ts`).
+- **Documentation (`README.md`, `CHANGELOG.md`)**: Reorganized `README.md` with clear sections, updated project file trees, API limits/guards, multi-criteria filtering docs, and verified security controls.
 
 ## [0.1.0] - 2026-12-13
 
