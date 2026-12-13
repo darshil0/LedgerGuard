@@ -165,7 +165,7 @@ npm run dev
 # Run TypeScript type check
 npm run lint
 
-# Run unit and server security integration tests (tsx test runner)
+# Run the 25 unit and server security integration tests (tsx test runner)
 npm test
 
 # Build production client bundle
