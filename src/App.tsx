@@ -5,6 +5,7 @@ import { MarketFeedView } from './components/MarketFeedView.tsx';
 import type { QaRunnerPrefill } from './components/MarketFeedView.tsx';
 import { OverviewView } from './components/OverviewView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
+import type { RuleSearchTrigger } from './components/ReportsView.tsx';
 import { RunCheckView } from './components/RunCheckView.tsx';
 import { WorkspaceShell } from './components/WorkspaceShell.tsx';
 import type { WorkspaceTab } from './components/WorkspaceShell.tsx';
@@ -63,6 +64,7 @@ export default function App() {
   const [marketError, setMarketError] = useState<string | null>(null);
   const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
   const [runnerPrefill, setRunnerPrefill] = useState<QaRunnerPrefill | null>(null);
+  const [ruleSearchTrigger, setRuleSearchTrigger] = useState<RuleSearchTrigger | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -145,11 +147,13 @@ export default function App() {
   }
 
   function handleInspectReport(reportId: string) {
+    setRuleSearchTrigger(null);
     setSelectedReportId(reportId);
     setActiveTab('reports');
   }
 
   function handleReportCreated(newReport: QaReport) {
+    setRuleSearchTrigger(null);
     setCustomReports((prev) => [newReport, ...prev]);
     setSelectedReportId(newReport.id);
     setActiveTab('reports');
@@ -168,10 +172,12 @@ export default function App() {
     );
     if (match) {
       setSelectedReportId(match.id);
-      setActiveTab('reports');
-    } else {
-      setActiveTab('reports');
     }
+    setRuleSearchTrigger((prev) => ({
+      query: ruleCode,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+    setActiveTab('reports');
   }
 
   const handleClearPrefill = useCallback(() => {
@@ -245,6 +251,7 @@ export default function App() {
         <ReportsView
           reports={allReports}
           selectedReportId={selectedReportId}
+          ruleSearchTrigger={ruleSearchTrigger}
           onSelectReport={setSelectedReportId}
           onDeleteCustomReport={handleDeleteCustomReport}
           onStartNewCheck={() => setActiveTab('runner')}

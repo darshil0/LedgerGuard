@@ -195,3 +195,23 @@ export interface PresetScenario {
   suites: CheckSuiteId[];
   specification: string;
 }
+
+export interface ReportFilterCriteria {
+  query: string;
+  status: 'all' | CheckStatus;
+  severity: 'all' | SeverityLevel;
+  category: 'all' | ScreenCategory;
+  suite: 'all' | CheckSuiteId;
+}
+
+export interface FilteredReportEntry {
+  report: QaReport;
+  assertions: QaAssertion[];
+  matchedByReportMetadataOnly: boolean;
+}
+
+export interface CrossReportAssertionHit {
+  report: QaReport;
+  assertion: QaAssertion;
+}
+

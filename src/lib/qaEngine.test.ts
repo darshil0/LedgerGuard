@@ -6,7 +6,11 @@ import {
   computeDashboardMetrics,
   computeReportStatus,
   computeSeverityBreakdown,
+  DEFAULT_REPORT_FILTER_CRITERIA,
   filterReports,
+  filterReportsWithAssertions,
+  flattenFilteredAssertions,
+  hasActiveReportFilters,
   runStaticFinancialChecks,
 } from './qaEngine.ts';
 import { SAMPLE_COVERAGE_MODULES, SAMPLE_REPORTS } from './sampleData.ts';
@@ -191,3 +195,80 @@ test('computeSeverityBreakdown aggregates sample reports accurately across Criti
   assert.equal(empty.totalIssues, 0);
   assert.ok(empty.tiers.every((t) => t.count === 0 && t.percentage === 0));
 });
+
+test('filterReportsWithAssertions searches by rule code, screen name, severity, status, and suite', () => {
+  assert.equal(hasActiveReportFilters(DEFAULT_REPORT_FILTER_CRITERIA), false);
+
+  // Rule code search narrows both reports and matching assertions
+  const byRuleCode = filterReportsWithAssertions(SAMPLE_REPORTS, {
+    ...DEFAULT_REPORT_FILTER_CRITERIA,
+    query: 'FIN-PREC-101',
+  });
+  assert.equal(byRuleCode.length, 1);
+  assert.equal(byRuleCode[0].report.id, 'rpt-fx-margin-02');
+  assert.equal(byRuleCode[0].assertions.length, 1);
+  assert.equal(byRuleCode[0].assertions[0].ruleCode, 'FIN-PREC-101');
+  assert.equal(byRuleCode[0].matchedByReportMetadataOnly, false);
+
+  // Screen name search preserves screen assertions while applying structured filters
+  const byScreenName = filterReportsWithAssertions(SAMPLE_REPORTS, {
+    ...DEFAULT_REPORT_FILTER_CRITERIA,
+    query: 'Equities Limit',
+  });
+  assert.equal(byScreenName.length, 1);
+  assert.equal(byScreenName[0].report.id, 'rpt-eq-order-01');
+  assert.equal(byScreenName[0].assertions.length, 7);
+
+  const byScreenNameMetadataOnly = filterReportsWithAssertions(SAMPLE_REPORTS, {
+    ...DEFAULT_REPORT_FILTER_CRITERIA,
+    query: 'Treasury ACH',
+  });
+  assert.equal(byScreenNameMetadataOnly.length, 1);
+  assert.equal(byScreenNameMetadataOnly[0].report.id, 'rpt-ach-ledger-03');
+  assert.equal(byScreenNameMetadataOnly[0].assertions.length, 6);
+  assert.equal(byScreenNameMetadataOnly[0].matchedByReportMetadataOnly, true);
+
+  // Multi-criteria: Failed + Critical
+  const failedCritical = filterReportsWithAssertions(SAMPLE_REPORTS, {
+    ...DEFAULT_REPORT_FILTER_CRITERIA,
+    status: 'failed',
+    severity: 'critical',
+  });
+  assert.equal(failedCritical.length, 1);
+  assert.equal(failedCritical[0].report.id, 'rpt-fx-margin-02');
+  assert.deepEqual(
+    failedCritical[0].assertions.map((a) => a.ruleCode),
+    ['FIN-PREC-101', 'FIN-GRD-102']
+  );
+
+  // Multi-criteria: Warning + Medium across multiple reports
+  const warningMedium = filterReportsWithAssertions(SAMPLE_REPORTS, {
+    ...DEFAULT_REPORT_FILTER_CRITERIA,
+    status: 'warning',
+    severity: 'medium',
+  });
+  assert.equal(warningMedium.length, 2);
+  const flattened = flattenFilteredAssertions(warningMedium);
+  assert.equal(flattened.length, 3);
+  assert.deepEqual(
+    flattened.map((hit) => hit.assertion.ruleCode),
+    ['FIN-A11Y-302', 'FIN-CMP-003', 'FIN-EDGE-303']
+  );
+
+  // Suite + category combination
+  const complianceInExecution = filterReportsWithAssertions(SAMPLE_REPORTS, {
+    ...DEFAULT_REPORT_FILTER_CRITERIA,
+    category: 'Order Execution',
+    suite: 'compliance',
+  });
+  assert.equal(complianceInExecution.length, 1);
+  assert.equal(complianceInExecution[0].assertions[0].ruleCode, 'FIN-CMP-003');
+
+  // Unmatched query returns empty list
+  const unmatched = filterReportsWithAssertions(SAMPLE_REPORTS, {
+    ...DEFAULT_REPORT_FILTER_CRITERIA,
+    query: 'NONEXISTENT-RULE-999',
+  });
+  assert.equal(unmatched.length, 0);
+});
+

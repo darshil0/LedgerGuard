@@ -1,15 +1,19 @@
 import type {
   CheckStatus,
   CoverageModule,
+  CrossReportAssertionHit,
   DashboardMetrics,
   FailureSeverityTier,
+  FilteredReportEntry,
   QaAnalysisRequest,
   QaAssertion,
   QaReport,
+  ReportFilterCriteria,
   ScreenCategory,
   SeverityBreakdownItem,
   SeverityBreakdownResult,
   SeverityFindingItem,
+  SeverityLevel,
 } from './types.ts';
 
 export function computeReportStatus(assertions: QaAssertion[]): {
@@ -379,3 +383,177 @@ export function computeSeverityBreakdown(
     findings,
   };
 }
+
+export const DEFAULT_REPORT_FILTER_CRITERIA: ReportFilterCriteria = {
+  query: '',
+  status: 'all',
+  severity: 'all',
+  category: 'all',
+  suite: 'all',
+};
+
+export function hasActiveReportFilters(criteria: ReportFilterCriteria): boolean {
+  return (
+    criteria.query.trim().length > 0 ||
+    criteria.status !== 'all' ||
+    criteria.severity !== 'all' ||
+    criteria.category !== 'all' ||
+    criteria.suite !== 'all'
+  );
+}
+
+function matchesSearchTokens(haystack: string, tokens: string[]): boolean {
+  if (tokens.length === 0) return true;
+  const lower = haystack.toLowerCase();
+  return tokens.every((token) => lower.includes(token));
+}
+
+function assertionMatchesTokens(assertion: QaAssertion, tokens: string[]): boolean {
+  const haystack = [
+    assertion.ruleCode,
+    assertion.title,
+    assertion.suite,
+    assertion.severity,
+    assertion.status,
+    assertion.expected,
+    assertion.actual,
+    assertion.remediation,
+  ].join(' ');
+  return matchesSearchTokens(haystack, tokens);
+}
+
+function reportMetadataMatchesTokens(report: QaReport, tokens: string[]): boolean {
+  const haystack = [
+    report.screenName,
+    report.category,
+    report.environment,
+    report.targetRoute ?? '',
+  ].join(' ');
+  return matchesSearchTokens(haystack, tokens);
+}
+
+export function filterReportsWithAssertions(
+  reports: QaReport[],
+  criteria: ReportFilterCriteria
+): FilteredReportEntry[] {
+  const tokens = criteria.query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const hasStructuredAssertionFilter =
+    criteria.status !== 'all' ||
+    criteria.severity !== 'all' ||
+    criteria.suite !== 'all';
+
+  const entries: FilteredReportEntry[] = [];
+
+  for (const report of reports) {
+    if (criteria.category !== 'all' && report.category !== criteria.category) {
+      continue;
+    }
+
+    const structuralAssertions = report.assertions.filter((assertion) => {
+      if (criteria.status !== 'all' && assertion.status !== criteria.status) {
+        return false;
+      }
+      if (criteria.severity !== 'all' && assertion.severity !== criteria.severity) {
+        return false;
+      }
+      if (criteria.suite !== 'all' && assertion.suite !== criteria.suite) {
+        return false;
+      }
+      return true;
+    });
+
+    if (structuralAssertions.length === 0 && hasStructuredAssertionFilter) {
+      continue;
+    }
+
+    if (tokens.length === 0) {
+      entries.push({
+        report,
+        assertions: structuralAssertions,
+        matchedByReportMetadataOnly: false,
+      });
+      continue;
+    }
+
+    const screenOrRouteMatched = reportMetadataMatchesTokens(report, tokens);
+    const matchingAssertions = structuralAssertions.filter((a) =>
+      assertionMatchesTokens(a, tokens)
+    );
+
+    if (screenOrRouteMatched) {
+      if (structuralAssertions.length === 0 && report.assertions.length > 0) {
+        continue;
+      }
+      entries.push({
+        report,
+        assertions: structuralAssertions,
+        matchedByReportMetadataOnly: matchingAssertions.length === 0,
+      });
+      continue;
+    }
+
+    if (matchingAssertions.length > 0) {
+      entries.push({
+        report,
+        assertions: matchingAssertions,
+        matchedByReportMetadataOnly: false,
+      });
+      continue;
+    }
+
+    if (
+      matchesSearchTokens(report.summary, tokens) &&
+      (structuralAssertions.length > 0 || report.assertions.length === 0)
+    ) {
+      entries.push({
+        report,
+        assertions: structuralAssertions,
+        matchedByReportMetadataOnly: true,
+      });
+    }
+  }
+
+  return entries;
+}
+
+const STATUS_PRIORITY: Record<CheckStatus, number> = {
+  failed: 0,
+  warning: 1,
+  passed: 2,
+};
+
+const SEVERITY_PRIORITY: Record<SeverityLevel, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+export function flattenFilteredAssertions(
+  entries: FilteredReportEntry[]
+): CrossReportAssertionHit[] {
+  const hits: CrossReportAssertionHit[] = [];
+
+  for (const entry of entries) {
+    for (const assertion of entry.assertions) {
+      hits.push({ report: entry.report, assertion });
+    }
+  }
+
+  hits.sort((a, b) => {
+    const statusDiff = STATUS_PRIORITY[a.assertion.status] - STATUS_PRIORITY[b.assertion.status];
+    if (statusDiff !== 0) return statusDiff;
+    const sevDiff =
+      SEVERITY_PRIORITY[a.assertion.severity] - SEVERITY_PRIORITY[b.assertion.severity];
+    if (sevDiff !== 0) return sevDiff;
+    return a.assertion.ruleCode.localeCompare(b.assertion.ruleCode);
+  });
+
+  return hits;
+}
+
