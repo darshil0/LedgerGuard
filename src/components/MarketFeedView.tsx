@@ -169,7 +169,7 @@ export function MarketFeedView({
               type="button"
               onClick={() => onRefreshSnapshot(true)}
               disabled={isLoadingSnapshot}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-10 sm:min-h-9 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${isLoadingSnapshot ? 'animate-spin' : ''}`}
@@ -182,7 +182,7 @@ export function MarketFeedView({
               type="button"
               onClick={handleAuditFromLiveData}
               disabled={!snapshot || snapshot.quotes.length === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-10 sm:min-h-9 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
             >
               <span>Test Order Ticket with Live Rates</span>
               <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -434,7 +434,7 @@ export function MarketFeedView({
             onClick={handleGenerateIntelligence}
             disabled={isGenerating}
             aria-busy={isGenerating}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-10 sm:min-h-9 inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
           >
             {isGenerating ? (
               <>
@@ -465,10 +465,10 @@ export function MarketFeedView({
                 role="radio"
                 aria-checked={active}
                 onClick={() => setFocus(opt.id)}
-                className={`text-left px-3.5 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                className={`text-left px-3.5 py-2.5 rounded-lg border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 ${
                   active
                     ? 'border-blue-500/80 bg-blue-50/70 dark:bg-blue-950/30 text-slate-900 dark:text-white'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 text-slate-600 dark:text-slate-300'
                 }`}
               >
                 <p className="text-xs font-semibold">{opt.label}</p>

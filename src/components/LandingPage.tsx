@@ -107,7 +107,7 @@ export function LandingPage({
                 </button>
                 <a
                   href="#sample-reports"
-                  className="min-h-11 inline-flex items-center px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="min-h-11 inline-flex items-center px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
                 >
                   Inspect Sample Audits
                 </a>
@@ -294,7 +294,7 @@ export function LandingPage({
               <button
                 type="button"
                 onClick={() => onEnterWorkspace('reports')}
-                className="text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                className="text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
               >
                 View all in Workspace
               </button>
@@ -337,7 +337,7 @@ export function LandingPage({
                     <button
                       type="button"
                       onClick={() => onEnterWorkspace('reports', report.id)}
-                      className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline underline-offset-4 whitespace-nowrap cursor-pointer"
+                      className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline underline-offset-4 whitespace-nowrap cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
                     >
                       Inspect
                     </button>

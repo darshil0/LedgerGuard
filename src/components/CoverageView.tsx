@@ -154,8 +154,24 @@ export function CoverageView({ modules, onFindRuleInReports }: CoverageViewProps
 
         <div className="divide-y divide-slate-200 dark:divide-slate-800">
           {filteredModules.length === 0 ? (
-            <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
-              No logic modules match your current filter.
+            <div className="p-10 text-center">
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                No logic modules match your current filter.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Clear search or domain filters to inspect all financial logic modules.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setDomainFilter('all');
+                  setUncoveredOnly(false);
+                }}
+                className="mt-4 min-h-9 px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-500"
+              >
+                Reset Filters
+              </button>
             </div>
           ) : (
             filteredModules.map((mod) => {

@@ -179,7 +179,7 @@ export function SeverityBreakdownChart({
             type="button"
             onClick={() => setChartMode('bar')}
             aria-pressed={chartMode === 'bar'}
-            className={`min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-500 ${
               chartMode === 'bar'
                 ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -192,7 +192,7 @@ export function SeverityBreakdownChart({
             type="button"
             onClick={() => setChartMode('donut')}
             aria-pressed={chartMode === 'donut'}
-            className={`min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-500 ${
               chartMode === 'donut'
                 ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -346,7 +346,7 @@ export function SeverityBreakdownChart({
                     type="button"
                     onClick={() => handleToggleTier(item.tier)}
                     aria-pressed={isSelected}
-                    className={`min-h-11 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer border ${
+                    className={`min-h-11 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 ${
                       isSelected
                         ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/30'
                         : 'border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/60'
@@ -390,7 +390,7 @@ export function SeverityBreakdownChart({
                     type="button"
                     onClick={() => setSelectedTier(tierOption)}
                     aria-pressed={selectedTier === tierOption}
-                    className={`min-h-7 px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`min-h-7 px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-500 ${
                       selectedTier === tierOption
                         ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -410,7 +410,7 @@ export function SeverityBreakdownChart({
                 <button
                   type="button"
                   onClick={() => setSelectedTier('all')}
-                  className="mt-3 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline underline-offset-4 cursor-pointer"
+                  className="mt-3 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline underline-offset-4 cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
                 >
                   Show all severity levels
                 </button>
@@ -440,7 +440,7 @@ export function SeverityBreakdownChart({
                         <button
                           type="button"
                           onClick={() => onInspectReport(item.reportId)}
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline underline-offset-4 shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline underline-offset-4 shrink-0 cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
                         >
                           <span>Inspect</span>
                           <ArrowUpRight className="w-3 h-3" aria-hidden="true" />

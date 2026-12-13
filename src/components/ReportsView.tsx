@@ -288,7 +288,7 @@ export function ReportsView({
                   type="button"
                   onClick={() => setAssertionFilter(status)}
                   aria-pressed={assertionFilter === status}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize cursor-pointer ${
+                  className={`min-h-8 px-2.5 py-1 text-xs font-medium rounded-md capitalize transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-blue-500 ${
                     assertionFilter === status
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -338,8 +338,8 @@ export function ReportsView({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1 text-xs">
-                  <div className="rounded-lg bg-slate-50 dark:bg-slate-900/55 p-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-0 md:divide-x md:divide-slate-200 dark:md:divide-slate-800 pt-2 text-xs">
+                  <div className="md:pr-5">
                     <p className="font-medium text-slate-500 dark:text-slate-400 mb-1">
                       Expected Invariant
                     </p>
@@ -347,7 +347,7 @@ export function ReportsView({
                       {assertion.expected}
                     </p>
                   </div>
-                  <div className="rounded-lg bg-slate-50 dark:bg-slate-900/55 p-3">
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 md:pt-0 md:border-t-0 md:pl-5">
                     <p className="font-medium text-slate-500 dark:text-slate-400 mb-1">
                       Observed Behavior
                     </p>
