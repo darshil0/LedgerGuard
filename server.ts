@@ -56,7 +56,7 @@ export function isSameOriginRequest(req: Pick<Request, 'headers'>): boolean {
 
   const origin = req.headers.origin;
   if (!origin) {
-    return true;
+    return false;
   }
 
   try {
@@ -261,6 +261,11 @@ export function createApp() {
       }
     }
   );
+
+  app.use('/api', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(404).json({ error: 'API route not found.' });
+  });
 
   // Handle malformed or oversized JSON payloads and unexpected errors without leaking stack traces
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

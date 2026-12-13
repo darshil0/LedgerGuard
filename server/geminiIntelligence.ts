@@ -13,7 +13,7 @@ import type {
 import { GeminiConfigError, isGeminiConfigured } from './geminiQa.ts';
 import { summarizeSnapshotForPrompt } from './marketData.ts';
 
-const MODEL_NAME = 'gemini-4-hydrogen';
+const MODEL_NAME = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
 
 const FOCUS_PROMPTS: Record<IntelligenceFocus, string> = {
   all: 'Major US equity indices, FX volatility (EUR/USD, USD/JPY), Treasury rates, and crypto spot markets, and their immediate QA implications for brokerage, margin, and settlement screens.',

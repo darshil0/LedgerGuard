@@ -29,7 +29,10 @@ export const MAX_SCREENSHOT_BASE64_LENGTH = 5_600_000; // ~4MB decoded binary
 
 export function sanitizeText(value: string): string {
   // Remove ASCII control chars except \n, \r, \t
-  return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
+  return value
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/[\u202A-\u202E\u2066-\u2069\u200B-\u200F\uFEFF]/g, '')
+    .trim();
 }
 
 export function isValidTargetRoute(route: string): boolean {

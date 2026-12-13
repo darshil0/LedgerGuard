@@ -21,6 +21,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Expanded Automated Test Suite**: Grew test coverage to 24 unit and HTTP integration tests across `server/securityHeaders.test.ts`, `src/lib/qaEngine.test.ts`, `src/lib/marketUtils.test.ts`, and `src/lib/reportExport.test.ts`.
 
 ### Changed
+- **Runtime & Package Metadata**:
+  - Renamed the package to `ledgerguard`, promoted the package version to `1.0.0`, and declared Node.js `>=22`.
+  - Removed unused `esbuild` and `autoprefixer` dependencies that could conflict with Vite package resolution.
+  - Replaced the Unix-only `clean` script with a cross-platform Node.js implementation and enabled strict TypeScript checking.
+- **Gemini Runtime Configuration**:
+  - Added `GEMINI_MODEL` support for both QA and intelligence requests, with `gemini-2.5-flash` as the default.
+  - Replaced AI assertion collision-prone `Date.now()` identifiers with namespaced rule codes and unique UUID assertion/report IDs.
+  - Hardened untrusted prompt tag stripping and text sanitization for bidi and zero-width characters.
+- **API Routing & Request Identity**:
+  - `/api/*` requests that do not match a registered endpoint now return a JSON `404` instead of falling through to the SPA.
+  - Mutating API endpoints now require an `Origin` header matching the request host; requests without an origin or with a mismatched origin are rejected.
+  - Rate-limit buckets now use the server-resolved client address rather than the spoofable first `X-Forwarded-For` value.
 - **Hardened Upload, Prompt, URL & Export Safeguards**:
   - Verified decoded PNG, JPEG, and WebP magic header bytes (`hasValidImageMagicBytes`) in `qaAnalysisRequestSchema`.
   - Scoped Express JSON limits per route (`32kb` on `/api/market/intelligence`, `6mb` on `/api/qa/analyze`) and added `X-Permitted-Cross-Domain-Policies: none`.
@@ -28,6 +40,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Enforced `redirect: 'error'` and JSON `Content-Type` checks on upstream market API fetches (`server/marketData.ts`).
   - Blocked embedded URL credentials in `isSafeHttpUrl` and `isValidTargetRoute`, filtered `MarketFeedView` grounding links via `isSafeHttpUrl`, hardened `localStorage` report hydration (`src/App.tsx`), and expanded CSV formula escaping to handle leading whitespace (`/^\s*[=+\-@\t\r]/` in `src/lib/reportExport.ts`).
 - **Documentation (`README.md`, `CHANGELOG.md`)**: Reorganized `README.md` with clear sections, updated project file trees, API limits/guards, multi-criteria filtering docs, and verified security controls.
+
+### Fixed
+- **False-Positive Static Checks**: Expanded guardrail, disclosure, accessibility, precision, and boundary keyword matching to recognize variants such as `idempotency`, `confirmation`, `fees`, `limits`, and `labels`.
+- **Negation Handling**: Prevented static rules from passing when specifications explicitly state `no`, `not`, `never`, `without`, `missing`, or `lacks` for the required safeguard.
+- **Severity Consistency**: Aligned warning classification so `critical` warnings remain **Warning** findings rather than being promoted inconsistently to **Critical**.
+- **CSV Negative Values**: Preserved negative numeric values such as `-100` without converting them into spreadsheet formula prefixes.
+- **Report ID Duplicates**: Removed concurrent report and AI assertion ID collisions caused by millisecond timestamps.
 
 ## [0.1.0] - 2026-12-13
 

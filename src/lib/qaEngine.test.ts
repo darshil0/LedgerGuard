@@ -113,6 +113,22 @@ test('runStaticFinancialChecks passes when safe financial patterns are documente
   assert.ok(assertions.every((a) => a.status === 'passed'));
 });
 
+test('runStaticFinancialChecks ignores negated and variant keyword claims', () => {
+  const assertions = runStaticFinancialChecks({
+    screenName: 'Order Execution',
+    category: 'Order Execution',
+    environment: 'Staging',
+    specification:
+      'There is no fee disclosure, no confirmation dialog, no limit checks, and we do not use Decimal or idempotency keys.',
+    suites: ['precision', 'guardrails', 'compliance', 'edge-cases'],
+  });
+
+  assert.equal(assertions.find((a) => a.ruleCode === 'FIN-PREC-001')?.status, 'warning');
+  assert.equal(assertions.find((a) => a.ruleCode === 'FIN-GRD-002')?.status, 'failed');
+  assert.equal(assertions.find((a) => a.ruleCode === 'FIN-CMP-003')?.status, 'warning');
+  assert.equal(assertions.find((a) => a.ruleCode === 'FIN-EDGE-005')?.status, 'warning');
+});
+
 test('computeReportStatus derives overall status accurately', () => {
   const base: QaAssertion = {
     id: '1',
@@ -161,7 +177,7 @@ test('classifyAssertionSeverityTier maps non-passing assertions into Critical, W
   assert.equal(classifyAssertionSeverityTier({ status: 'failed', severity: 'high' }), 'Critical');
   assert.equal(classifyAssertionSeverityTier({ status: 'failed', severity: 'medium' }), 'Warning');
   assert.equal(classifyAssertionSeverityTier({ status: 'failed', severity: 'low' }), 'Info');
-  assert.equal(classifyAssertionSeverityTier({ status: 'warning', severity: 'critical' }), 'Critical');
+  assert.equal(classifyAssertionSeverityTier({ status: 'warning', severity: 'critical' }), 'Warning');
   assert.equal(classifyAssertionSeverityTier({ status: 'warning', severity: 'high' }), 'Warning');
   assert.equal(classifyAssertionSeverityTier({ status: 'warning', severity: 'medium' }), 'Warning');
   assert.equal(classifyAssertionSeverityTier({ status: 'warning', severity: 'low' }), 'Info');
@@ -176,15 +192,15 @@ test('computeSeverityBreakdown aggregates sample reports accurately across Criti
   const warning = result.tiers.find((t) => t.tier === 'Warning');
   const info = result.tiers.find((t) => t.tier === 'Info');
 
-  assert.equal(critical?.count, 3);
-  assert.equal(critical?.failedCount, 3);
+  assert.equal(critical?.count, 2);
+  assert.equal(critical?.failedCount, 2);
   assert.equal(critical?.warningCount, 0);
-  assert.equal(critical?.percentage, 37.5);
+  assert.equal(critical?.percentage, 25);
 
-  assert.equal(warning?.count, 4);
+  assert.equal(warning?.count, 5);
   assert.equal(warning?.failedCount, 0);
   assert.equal(warning?.warningCount, 4);
-  assert.equal(warning?.percentage, 50);
+  assert.equal(warning?.percentage, 62.5);
 
   assert.equal(info?.count, 1);
   assert.equal(info?.failedCount, 0);
@@ -193,7 +209,7 @@ test('computeSeverityBreakdown aggregates sample reports accurately across Criti
 
   const failedOnly = computeSeverityBreakdown(SAMPLE_REPORTS, false);
   assert.equal(failedOnly.totalIssues, 3);
-  assert.equal(failedOnly.tiers.find((t) => t.tier === 'Critical')?.count, 3);
+  assert.equal(failedOnly.tiers.find((t) => t.tier === 'Critical')?.count, 2);
   assert.equal(failedOnly.tiers.find((t) => t.tier === 'Warning')?.count, 0);
 
   const empty = computeSeverityBreakdown([], true);

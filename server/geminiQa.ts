@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import { randomUUID } from 'node:crypto';
 import type { GenerateContentResponse, Part } from '@google/genai';
 import { computeReportStatus, runStaticFinancialChecks } from '../src/lib/qaEngine.ts';
 import type {
@@ -15,7 +16,7 @@ import { formatQuoteValue } from '../src/lib/marketUtils.ts';
 import { sanitizeText } from '../src/lib/validation.ts';
 import { summarizeSnapshotForPrompt } from './marketData.ts';
 
-const MODEL_NAME = 'gemini-4-hydrogen';
+const MODEL_NAME = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
 
 const SUITE_LABELS: Record<CheckSuiteId, string> = {
   precision: 'Monetary precision, tick rounding, and decimal safety',
@@ -127,8 +128,8 @@ function normalizeGeminiAssertions(
       : 'medium';
 
     return {
-      id: `ai-${Date.now()}-${idx + 1}`,
-      ruleCode: (sanitizeText(String(item.ruleCode || '')) || `FIN-AI-${100 + idx}`).slice(0, 24),
+      id: `ai-${randomUUID()}`,
+      ruleCode: `FIN-AI-${String(101 + idx).padStart(3, '0')}`,
       title: (sanitizeText(String(item.title || '')) || 'Financial screen verification').slice(0, 140),
       suite,
       status,
@@ -156,17 +157,21 @@ export async function analyzeFinancialScreen(
       ? `\nLive Market Reference Context:\n${summarizeSnapshotForPrompt(liveSnapshot)}`
       : null;
 
-  const safeScreenNameForPrompt = req.screenName.replace(
-    /<\/?untrusted_screen_metadata>/gi,
-    ''
-  );
+  const stripUntrustedTags = (value: string): string => {
+    let cleaned = sanitizeText(value);
+    for (let pass = 0; pass < 4; pass += 1) {
+      const next = cleaned.replace(/<\/?[^>]*(?:untrusted_screen(?:_metadata|_specification))[^>]*>/gi, '');
+      if (next === cleaned) break;
+      cleaned = next;
+    }
+    return sanitizeText(cleaned);
+  };
+
+  const safeScreenNameForPrompt = stripUntrustedTags(req.screenName);
   const safeTargetRouteForPrompt = req.targetRoute
-    ? req.targetRoute.replace(/<\/?untrusted_screen_metadata>/gi, '')
+    ? stripUntrustedTags(req.targetRoute)
     : undefined;
-  const safeSpecForPrompt = req.specification.replace(
-    /<\/?untrusted_screen_specification>/gi,
-    ''
-  );
+  const safeSpecForPrompt = stripUntrustedTags(req.specification);
 
   const promptText = [
     `Analyze the following financial/trading application screen for QA defects, logic risks, and compliance gaps.`,
@@ -296,7 +301,7 @@ export async function analyzeFinancialScreen(
   }
 
   return {
-    id: `rpt-ai-${Date.now()}`,
+    id: `rpt-ai-${randomUUID()}`,
     screenName: req.screenName,
     category: req.category,
     targetRoute: req.targetRoute,

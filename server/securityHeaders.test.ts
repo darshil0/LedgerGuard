@@ -41,6 +41,10 @@ test('sanitizeErrorForLog redacts query keys, tokens, secrets, and bearer header
 
 test('isSameOriginRequest blocks cross-site fetches and mismatched origins', () => {
   assert.equal(
+    isSameOriginRequest({ headers: { host: 'localhost:3000' } }),
+    false
+  );
+  assert.equal(
     isSameOriginRequest({ headers: { host: 'localhost:3000', origin: 'http://localhost:3000' } }),
     true
   );

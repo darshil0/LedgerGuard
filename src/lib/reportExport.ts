@@ -1,6 +1,6 @@
 import type { QaReport } from './types.ts';
 
-const FORMULA_PREFIX_RE = /^\s*[=+\-@\t\r]/;
+const FORMULA_PREFIX_RE = /^\s*(?:[=+@]|-[^0-9.]|\t|\r)/;
 
 export function escapeCsvCell(raw: string): string {
   const safe = FORMULA_PREFIX_RE.test(raw) ? `'${raw}` : raw;

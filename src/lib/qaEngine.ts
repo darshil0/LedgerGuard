@@ -43,13 +43,28 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
   const specLower = spec.toLowerCase();
   const assertions: QaAssertion[] = [];
 
+  const hasNegationBefore = (text: string, terms: RegExp): boolean =>
+    text
+      .split(/[.!;\n]/)
+      .some((clause) => {
+        const lower = clause.toLowerCase();
+        return terms.test(lower) &&
+          /\b(no|not|never|without|lacks?|missing|omit(?:ted)?|disabled?)\b/.test(lower);
+      });
+
+  const mentionsPositive = (text: string, terms: RegExp): boolean =>
+    terms.test(text) && !hasNegationBefore(text, terms);
+
   if (req.suites.includes('precision')) {
     const usesUnsafeFloat =
       /\b(parseFloat|toFixed)\b/.test(spec) ||
       /\b0\.1\s*\+\s*0\.2\b/.test(spec) ||
       /\bnumber\s*\*\s*\d+\.\d+/i.test(spec);
+    const safeDecimalPattern =
+      /\b(decimal|big\.?js|bignumber|bigint|cents|minorunits|bps|integer)\b/i;
     const usesSafeDecimal =
-      /\b(decimal|big\.?js|bignumber|bigint|cents|minorunits|bps|integer)\b/i.test(spec);
+      mentionsPositive(spec, safeDecimalPattern) &&
+      !/\b(do\s+not|does\s+not|never|no)\s+(?:use\s+)?(?:decimal|bigint|minor\s*units|fixed\s*point)\b/i.test(spec);
 
     assertions.push({
       id: 'static-prec-01',
@@ -75,8 +90,10 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
       req.category === 'Order Execution' ||
       req.category === 'Ledger & Settlement' ||
       req.category === 'Margin & Risk';
+    const guardrailPattern =
+      /\b(idempoten\w*|confirm\w*|two-step|modal|review\w*|disable\w*|debounced?|lock\w*)\b/i;
     const hasIdempotencyOrConfirm =
-      /\b(idempoten|confirm|two-step|modal|review|disable|debounce|lock)\b/i.test(specLower);
+      mentionsPositive(specLower, guardrailPattern);
 
     assertions.push({
       id: 'static-guard-01',
@@ -95,8 +112,9 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
   }
 
   if (req.suites.includes('compliance')) {
-    const hasDisclosures =
-      /\b(fee|commission|slippage|disclosure|apr|risk|terms|spread|cutoff)\b/i.test(specLower);
+    const disclosurePattern =
+      /\b(fees?|commissions?|slippage|disclosure\w*|apr|risk|terms|spreads?|cutoffs?)\b/i;
+    const hasDisclosures = mentionsPositive(specLower, disclosurePattern);
 
     assertions.push({
       id: 'static-comp-01',
@@ -115,8 +133,9 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
   }
 
   if (req.suites.includes('accessibility')) {
-    const hasA11yTokens =
-      /\b(tabular-nums|aria-|label|contrast|wcag|keyboard|focus|screen reader)\b/i.test(specLower);
+    const a11yPattern =
+      /\b(tabular-nums|aria-[\w-]*|labels?|contrast|wcag|keyboard|focus|screen reader)\b/i;
+    const hasA11yTokens = mentionsPositive(specLower, a11yPattern);
 
     assertions.push({
       id: 'static-a11y-01',
@@ -135,10 +154,9 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
   }
 
   if (req.suites.includes('edge-cases')) {
-    const hasBounds =
-      /\b(min|max|zero|negative|empty|stale|timeout|offline|nan|limit|insufficient)\b/i.test(
-        specLower
-      );
+    const boundsPattern =
+      /\b(min|max|zeros?|negatives?|empt\w*|stale|timeout|offline|nan|limits?|insufficient)\b/i;
+    const hasBounds = mentionsPositive(specLower, boundsPattern);
 
     assertions.push({
       id: 'static-edge-01',
@@ -307,9 +325,6 @@ export function classifyAssertionSeverityTier(
   }
 
   // assertion.status === 'warning'
-  if (assertion.severity === 'critical') {
-    return 'Critical';
-  }
   if (assertion.severity === 'low') {
     return 'Info';
   }

@@ -22,7 +22,7 @@ test('escapeCsvCell neutralizes spreadsheet formula prefixes including leading w
   assert.equal(escapeCsvCell('  =CMD("calc")'), '"\'  =CMD(""calc"")"');
   assert.equal(escapeCsvCell('\t+SUM(A1:A2)'), '"\'\t+SUM(A1:A2)"');
   assert.equal(escapeCsvCell('+SUM(A1:A2)'), '"\'+SUM(A1:A2)"');
-  assert.equal(escapeCsvCell('-100'), '"\'-100"');
+  assert.equal(escapeCsvCell('-100'), '"-100"');
   assert.equal(escapeCsvCell('@malicious'), '"\'@malicious"');
   assert.equal(escapeCsvCell('Normal, "quoted" text'), '"Normal, ""quoted"" text"');
 });
