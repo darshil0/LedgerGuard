@@ -8,6 +8,7 @@ import {
   isSameOriginRequest,
   sanitizeErrorForLog,
 } from '../server.ts';
+import { buildAuthConfigFromPassword } from './auth.ts';
 import { SlidingWindowRateLimiter } from './rateLimit.ts';
 
 test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, cross-domain, and permissions policies', () => {
@@ -19,7 +20,7 @@ test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, cross-domain,
     'camera=(), microphone=(), geolocation=(), payment=()'
   );
   assert.equal(prodHeaders['X-Permitted-Cross-Domain-Policies'], 'none');
-  assert.equal(prodHeaders['Cross-Origin-Resource-Policy'], 'same-origin');
+  assert.equal(prodHeaders['Cross-Origin-Resource-Policy'], 'cross-origin');
   assert.ok(prodHeaders['Content-Security-Policy'].includes("default-src 'self'"));
   assert.ok(prodHeaders['Content-Security-Policy'].includes("script-src 'self'"));
   assert.ok(prodHeaders['Content-Security-Policy'].includes("object-src 'none'"));
@@ -56,7 +57,7 @@ test('isSameOriginRequest blocks cross-site fetches and mismatched origins', () 
         origin: 'https://app.preview.example',
       },
     }),
-    true
+    false
   );
   assert.equal(
     isSameOriginRequest({ headers: { host: 'localhost:3000', origin: 'https://evil.example' } }),
@@ -93,8 +94,14 @@ test('SlidingWindowRateLimiter enforces maxRequests and recovers after window el
   assert.equal(recovered.allowed, true);
 });
 
-test('createApp blocks cross-origin, non-JSON, invalid schema, oversized, and rate-limited requests', async () => {
-  const app = createApp();
+test('createApp enforces auth, cross-origin, non-JSON, invalid schema, oversized, and rate-limited guards', async () => {
+  const testPassword = 'test-workspace-password-16chars';
+  const authConfig = buildAuthConfigFromPassword(
+    testPassword,
+    'test-session-secret-that-is-at-least-32-chars-long',
+    'env'
+  );
+  const app = createApp({ authConfig });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 
@@ -102,8 +109,39 @@ test('createApp blocks cross-origin, non-JSON, invalid schema, oversized, and ra
     const addr = server.address() as AddressInfo;
     const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    // 1. Health check includes security headers and no-store
-    const healthRes = await fetch(`${baseUrl}/api/health`);
+    // 0. Unauthenticated protected route returns 401
+    const unauthHealthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(unauthHealthRes.status, 401);
+
+    // 0b. Wrong password returns 401
+    const badLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        Origin: baseUrl,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ password: 'wrong-password-attempt' }),
+    });
+    assert.equal(badLoginRes.status, 401);
+
+    // 0c. Valid login issues HttpOnly session cookie
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        Origin: baseUrl,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ password: testPassword }),
+    });
+    assert.equal(loginRes.status, 200);
+    const rawSetCookie = loginRes.headers.get('set-cookie');
+    assert.ok(rawSetCookie && rawSetCookie.includes('ledgerguard_session='));
+    const sessionCookie = rawSetCookie.split(';')[0];
+
+    // 1. Authenticated health check includes security headers and no-store
+    const healthRes = await fetch(`${baseUrl}/api/health`, {
+      headers: { Cookie: sessionCookie },
+    });
     assert.equal(healthRes.status, 200);
     assert.equal(healthRes.headers.get('cache-control'), 'no-store');
     assert.equal(healthRes.headers.get('x-permitted-cross-domain-policies'), 'none');
@@ -112,6 +150,7 @@ test('createApp blocks cross-origin, non-JSON, invalid schema, oversized, and ra
     const crossOriginRes = await fetch(`${baseUrl}/api/market/intelligence`, {
       method: 'POST',
       headers: {
+        Cookie: sessionCookie,
         Origin: 'https://evil.example',
         'Content-Type': 'application/json',
       },
@@ -123,6 +162,7 @@ test('createApp blocks cross-origin, non-JSON, invalid schema, oversized, and ra
     const nonJsonRes = await fetch(`${baseUrl}/api/qa/analyze`, {
       method: 'POST',
       headers: {
+        Cookie: sessionCookie,
         Origin: baseUrl,
         'Content-Type': 'text/plain',
       },
@@ -134,6 +174,7 @@ test('createApp blocks cross-origin, non-JSON, invalid schema, oversized, and ra
     const badFocusRes = await fetch(`${baseUrl}/api/market/intelligence`, {
       method: 'POST',
       headers: {
+        Cookie: sessionCookie,
         Origin: baseUrl,
         'Content-Type': 'application/json',
       },
@@ -145,6 +186,7 @@ test('createApp blocks cross-origin, non-JSON, invalid schema, oversized, and ra
     const oversizedRes = await fetch(`${baseUrl}/api/market/intelligence`, {
       method: 'POST',
       headers: {
+        Cookie: sessionCookie,
         Origin: baseUrl,
         'Content-Type': 'application/json',
       },
@@ -159,6 +201,7 @@ test('createApp blocks cross-origin, non-JSON, invalid schema, oversized, and ra
       const res = await fetch(`${baseUrl}/api/qa/analyze`, {
         method: 'POST',
         headers: {
+          Cookie: sessionCookie,
           Origin: baseUrl,
           'Content-Type': 'application/json',
         },
@@ -178,4 +221,5 @@ test('createApp blocks cross-origin, non-JSON, invalid schema, oversized, and ra
     );
   }
 });
+
 

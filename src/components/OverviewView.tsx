@@ -22,6 +22,7 @@ interface OverviewViewProps {
   marketError: string | null;
   isDark: boolean;
   onRefreshMarket: () => void;
+  onCancelMarket?: () => void;
   onOpenMarketFeed: () => void;
   onInspectReport: (reportId: string) => void;
   onStartNewCheck: () => void;
@@ -35,6 +36,7 @@ export function OverviewView({
   marketError,
   isDark,
   onRefreshMarket,
+  onCancelMarket,
   onOpenMarketFeed,
   onInspectReport,
   onStartNewCheck,
@@ -91,6 +93,15 @@ export function OverviewView({
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            {isLoadingMarket && onCancelMarket && (
+              <button
+                type="button"
+                onClick={onCancelMarket}
+                className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+              >
+                Cancel
+              </button>
+            )}
             <button
               type="button"
               onClick={onRefreshMarket}

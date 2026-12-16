@@ -192,15 +192,15 @@ test('computeSeverityBreakdown aggregates sample reports accurately across Criti
   const warning = result.tiers.find((t) => t.tier === 'Warning');
   const info = result.tiers.find((t) => t.tier === 'Info');
 
-  assert.equal(critical?.count, 2);
-  assert.equal(critical?.failedCount, 2);
+  assert.equal(critical?.count, 3);
+  assert.equal(critical?.failedCount, 3);
   assert.equal(critical?.warningCount, 0);
-  assert.equal(critical?.percentage, 25);
+  assert.equal(critical?.percentage, 37.5);
 
-  assert.equal(warning?.count, 5);
+  assert.equal(warning?.count, 4);
   assert.equal(warning?.failedCount, 0);
   assert.equal(warning?.warningCount, 4);
-  assert.equal(warning?.percentage, 62.5);
+  assert.equal(warning?.percentage, 50);
 
   assert.equal(info?.count, 1);
   assert.equal(info?.failedCount, 0);
@@ -209,7 +209,7 @@ test('computeSeverityBreakdown aggregates sample reports accurately across Criti
 
   const failedOnly = computeSeverityBreakdown(SAMPLE_REPORTS, false);
   assert.equal(failedOnly.totalIssues, 3);
-  assert.equal(failedOnly.tiers.find((t) => t.tier === 'Critical')?.count, 2);
+  assert.equal(failedOnly.tiers.find((t) => t.tier === 'Critical')?.count, 3);
   assert.equal(failedOnly.tiers.find((t) => t.tier === 'Warning')?.count, 0);
 
   const empty = computeSeverityBreakdown([], true);

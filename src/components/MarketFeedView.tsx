@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
@@ -8,6 +8,7 @@ import {
   Sparkles,
   XCircle,
 } from 'lucide-react';
+import { readJsonResponse } from '../lib/api.ts';
 import { formatQuoteValue, isSafeHttpUrl } from '../lib/marketUtils.ts';
 import type {
   CheckSuiteId,
@@ -32,6 +33,7 @@ interface MarketFeedViewProps {
   snapshotError: string | null;
   geminiConfigured: boolean | null;
   onRefreshSnapshot: (force?: boolean) => void;
+  onCancelSnapshot?: () => void;
   onLaunchQaWithContext: (prefill: QaRunnerPrefill) => void;
 }
 
@@ -64,14 +66,29 @@ export function MarketFeedView({
   snapshotError,
   geminiConfigured,
   onRefreshSnapshot,
+  onCancelSnapshot,
   onLaunchQaWithContext,
 }: MarketFeedViewProps) {
   const [focus, setFocus] = useState<IntelligenceFocus>('all');
   const [brief, setBrief] = useState<GeminiIntelligenceBrief | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
+  const intelligenceControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(
+    () => () => {
+      intelligenceControllerRef.current?.abort('unmounted');
+      intelligenceControllerRef.current = null;
+    },
+    []
+  );
 
   async function handleGenerateIntelligence() {
+    intelligenceControllerRef.current?.abort('superseded');
+    const controller = new AbortController();
+    intelligenceControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 45_000);
+
     setIsGenerating(true);
     setBriefError(null);
 
@@ -80,25 +97,45 @@ export function MarketFeedView({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ focus, refresh: false }),
+        signal: controller.signal,
       });
 
-      const body = (await response.json()) as {
+      const body = await readJsonResponse<{
         brief?: GeminiIntelligenceBrief;
         snapshot?: LiveMarketSnapshot;
         error?: string;
-      };
+      }>(response);
 
+      if (intelligenceControllerRef.current !== controller) return;
       if (!response.ok || !body.brief) {
         setBriefError(body.error ?? 'Unable to generate Gemini intelligence brief.');
         return;
       }
 
       setBrief(body.brief);
-    } catch {
-      setBriefError('Network error while contacting Gemini intelligence service.');
+    } catch (error) {
+      if (intelligenceControllerRef.current === controller) {
+        setBriefError(
+          controller.signal.aborted
+            ? controller.signal.reason === 'timeout'
+              ? 'Gemini intelligence request timed out.'
+              : 'Gemini intelligence request was cancelled.'
+            : error instanceof Error
+              ? error.message
+              : 'Network error while contacting Gemini intelligence service.'
+        );
+      }
     } finally {
-      setIsGenerating(false);
+      window.clearTimeout(timeoutId);
+      if (intelligenceControllerRef.current === controller) {
+        intelligenceControllerRef.current = null;
+        setIsGenerating(false);
+      }
     }
+  }
+
+  function handleCancelIntelligence() {
+    intelligenceControllerRef.current?.abort('user');
   }
 
   function handleAuditFromLiveData() {
@@ -165,6 +202,15 @@ export function MarketFeedView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {isLoadingSnapshot && onCancelSnapshot && (
+              <button
+                type="button"
+                onClick={onCancelSnapshot}
+                className="min-h-10 sm:min-h-9 inline-flex items-center px-3 py-2 text-xs font-medium rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Cancel
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onRefreshSnapshot(true)}
@@ -429,25 +475,36 @@ export function MarketFeedView({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleGenerateIntelligence}
-            disabled={isGenerating}
-            aria-busy={isGenerating}
-            className="min-h-10 sm:min-h-9 inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
-          >
-            {isGenerating ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                <span>Synthesizing Live Intelligence...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Generate Intelligence Brief</span>
-              </>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {isGenerating && (
+              <button
+                type="button"
+                onClick={handleCancelIntelligence}
+                className="min-h-10 sm:min-h-9 inline-flex items-center px-3 py-2 text-xs font-medium rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Cancel
+              </button>
             )}
-          </button>
+            <button
+              type="button"
+              onClick={handleGenerateIntelligence}
+              disabled={isGenerating}
+              aria-busy={isGenerating}
+              className="min-h-10 sm:min-h-9 inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+            >
+              {isGenerating ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <span>Synthesizing Live Intelligence...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Generate Intelligence Brief</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Focus Selector */}

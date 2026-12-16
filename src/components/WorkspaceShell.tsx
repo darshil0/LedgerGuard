@@ -5,6 +5,7 @@ import {
   ClipboardCheck,
   FileText,
   LayoutDashboard,
+  LogOut,
   Menu,
   Moon,
   PlaySquare,
@@ -22,6 +23,7 @@ interface WorkspaceShellProps {
   onSelectTab: (tab: WorkspaceTab) => void;
   onToggleTheme: () => void;
   onExitToLanding: () => void;
+  onSignOut?: () => void;
   children: ReactNode;
 }
 
@@ -40,6 +42,7 @@ export function WorkspaceShell({
   onSelectTab,
   onToggleTheme,
   onExitToLanding,
+  onSignOut,
   children,
 }: WorkspaceShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -118,7 +121,7 @@ export function WorkspaceShell({
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={onExitToLanding}
@@ -126,6 +129,17 @@ export function WorkspaceShell({
           >
             Back to Overview Site
           </button>
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              aria-label="Sign out of workspace"
+              className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 rounded"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Sign Out</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -187,7 +201,7 @@ export function WorkspaceShell({
               })}
             </nav>
 
-            <div className="p-4 border-t border-slate-200 dark:border-slate-800">
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-1">
               <button
                 type="button"
                 onClick={() => {
@@ -198,6 +212,19 @@ export function WorkspaceShell({
               >
                 Back to Overview Site
               </button>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onSignOut();
+                  }}
+                  className="w-full min-h-11 px-3 py-2 text-left text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-lg cursor-pointer inline-flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+                >
+                  <LogOut className="w-4 h-4" aria-hidden="true" />
+                  <span>Sign Out</span>
+                </button>
+              )}
             </div>
           </aside>
         </div>

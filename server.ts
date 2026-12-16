@@ -15,11 +15,14 @@ import { fetchLiveMarketSnapshot } from './server/marketData.ts';
 import { createRateLimitMiddleware } from './server/rateLimit.ts';
 import { intelligenceRequestSchema, validateQaRequest } from './src/lib/validation.ts';
 import {
+  buildAuthConfigFromPassword,
   clearSessionCookie,
   createAuthenticationMiddleware,
   createSessionToken,
   hasValidSession,
+  isValidPasswordCandidate,
   readAuthConfig,
+  resolveSessionSecret,
   setSessionCookie,
   verifyAccessPassword,
 } from './server/auth.ts';
@@ -119,12 +122,24 @@ export function getTrustProxyHops(raw = process.env.TRUST_PROXY_HOPS): number {
   return hops;
 }
 
+function shouldUseSecureCookie(req: Request): boolean {
+  if (isProduction || req.secure) {
+    return true;
+  }
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  if (typeof forwardedProto === 'string') {
+    return forwardedProto.split(',')[0]?.trim().toLowerCase() === 'https';
+  }
+  return false;
+}
+
 export function createApp(options: AppOptions = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', getTrustProxyHops());
-  const authConfig = options.authConfig === undefined ? readAuthConfig() : options.authConfig;
-  const requireAuthenticated = createAuthenticationMiddleware(authConfig);
+  let activeAuthConfig: AuthConfig | null =
+    options.authConfig === undefined ? readAuthConfig() : options.authConfig;
+  const requireAuthenticated = createAuthenticationMiddleware(() => activeAuthConfig);
 
   const securityHeaders = buildSecurityHeaders(isProduction);
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -161,10 +176,39 @@ export function createApp(options: AppOptions = {}) {
   app.get('/api/auth/session', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      configured: Boolean(authConfig),
-      authenticated: Boolean(authConfig && hasValidSession(req, authConfig)),
+      configured: Boolean(activeAuthConfig),
+      needsSetup: activeAuthConfig === null,
+      authenticated: Boolean(activeAuthConfig && hasValidSession(req, activeAuthConfig)),
     });
   });
+
+  app.post(
+    '/api/auth/setup',
+    authLimiter,
+    requireJsonAndSameOrigin,
+    express.json({ limit: '4kb' }),
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (activeAuthConfig !== null) {
+        res.status(409).json({
+          error: 'Workspace access password is already configured.',
+        });
+        return;
+      }
+      const password = req.body?.password;
+      if (!isValidPasswordCandidate(password)) {
+        res.status(400).json({
+          error: 'Access password must be 16 to 128 characters and not a default placeholder.',
+        });
+        return;
+      }
+      const sessionSecret = resolveSessionSecret();
+      activeAuthConfig = buildAuthConfigFromPassword(password, sessionSecret, 'setup');
+      const token = createSessionToken(activeAuthConfig.sessionSecret);
+      setSessionCookie(res, token, shouldUseSecureCookie(req));
+      res.status(200).json({ configured: true, needsSetup: false, authenticated: true });
+    }
+  );
 
   app.post(
     '/api/auth/login',
@@ -173,19 +217,19 @@ export function createApp(options: AppOptions = {}) {
     express.json({ limit: '4kb' }),
     (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
-      if (!authConfig) {
+      if (!activeAuthConfig) {
         res.status(503).json({
-          error: 'Access protection is not configured. Set LEDGERGUARD_ACCESS_PASSWORD and LEDGERGUARD_SESSION_SECRET.',
+          error: 'Access protection is not configured yet. Complete initial setup or set LEDGERGUARD_ACCESS_PASSWORD.',
         });
         return;
       }
-      if (!verifyAccessPassword(req.body?.password, authConfig)) {
+      if (!verifyAccessPassword(req.body?.password, activeAuthConfig)) {
         res.status(401).json({ error: 'The access password is incorrect.' });
         return;
       }
-      const token = createSessionToken(authConfig.sessionSecret);
-      setSessionCookie(res, token, process.env.NODE_ENV === 'production');
-      res.status(200).json({ authenticated: true });
+      const token = createSessionToken(activeAuthConfig.sessionSecret);
+      setSessionCookie(res, token, shouldUseSecureCookie(req));
+      res.status(200).json({ configured: true, needsSetup: false, authenticated: true });
     }
   );
 
@@ -193,9 +237,9 @@ export function createApp(options: AppOptions = {}) {
     '/api/auth/logout',
     requireJsonAndSameOrigin,
     express.json({ limit: '1kb' }),
-    (_req: Request, res: Response) => {
+    (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
-      clearSessionCookie(res, process.env.NODE_ENV === 'production');
+      clearSessionCookie(res, shouldUseSecureCookie(req));
       res.status(200).json({ authenticated: false });
     }
   );
@@ -317,8 +361,8 @@ export function createApp(options: AppOptions = {}) {
 
 async function startServer() {
   if (!readAuthConfig()) {
-    throw new Error(
-      'Set LEDGERGUARD_ACCESS_PASSWORD (at least 16 characters) and LEDGERGUARD_SESSION_SECRET (at least 32 characters) before starting.'
+    console.warn(
+      'LEDGERGUARD_ACCESS_PASSWORD is not configured; workspace will prompt for first-run password setup.'
     );
   }
   await validateGeminiModelAtStartup();

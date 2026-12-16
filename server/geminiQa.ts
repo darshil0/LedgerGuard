@@ -51,6 +51,32 @@ export function isGeminiConfigured(): boolean {
   return Boolean(key && key !== 'MY_GEMINI_API_KEY');
 }
 
+const VALID_MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,127}$/;
+
+export async function validateGeminiModelAtStartup(): Promise<void> {
+  if (!VALID_MODEL_ID_RE.test(MODEL_NAME)) {
+    throw new GeminiConfigError(
+      'GEMINI_MODEL contains an invalid model identifier.',
+      500
+    );
+  }
+
+  if (!isGeminiConfigured()) {
+    return;
+  }
+
+  try {
+    const ai = getAiClient();
+    await ai.models.get({ model: MODEL_NAME });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.warn(
+      '[Gemini Startup Check] Could not verify configured model availability:',
+      msg.replace(/[\r\n\t]+/g, ' ').slice(0, 200)
+    );
+  }
+}
+
 function getAiClient(): GoogleGenAI {
   if (!isGeminiConfigured()) {
     throw new GeminiConfigError(
@@ -143,7 +169,8 @@ function normalizeGeminiAssertions(
 
 export async function analyzeFinancialScreen(
   req: QaAnalysisRequest,
-  liveSnapshot?: LiveMarketSnapshot | null
+  liveSnapshot?: LiveMarketSnapshot | null,
+  _requestId?: string
 ): Promise<QaReport> {
   const startedAt = Date.now();
   const ai = getAiClient();
