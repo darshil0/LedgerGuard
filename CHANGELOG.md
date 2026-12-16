@@ -8,8 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Password-Gated Workspace (`server/auth.ts`, `src/components/AccessGate.tsx`)**:
-  - Added a fail-closed single-password login backed by HMAC-signed, expiring HttpOnly cookies; production cookies use `SameSite=None; Secure` for AI Studio iframe support, while development cookies use `SameSite=Strict`.
-  - Added public session probe and same-origin login/logout endpoints, plus authentication and sign-in rate limiting on protected routes.
+  - Added a single-password access gate backed by HMAC-signed, 8-hour HttpOnly cookies with `scryptSync` + `timingSafeEqual` verification; HTTPS/production cookies use `SameSite=None; Secure; Partitioned` for AI Studio iframe support, while plain HTTP development cookies use `SameSite=Lax`.
+  - Added public session probe (`/api/auth/session`), first-run setup (`/api/auth/setup`), and same-origin login/logout endpoints, plus authentication and sign-in rate limiting on protected routes.
 - **Privacy, Provenance & Request Traceability**:
   - Added Luhn-validated card-number, SSN, and labelled account-identifier redaction before Gemini submission, plus request IDs and input/prompt hashes on AI-generated reports.
   - Added assertion/report provenance labels for static, Gemini, mixed, and bundled sample data, with sample records excluded from live dashboard KPIs.
@@ -44,10 +44,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Renamed the package to `ledgerguard`, promoted the package version to `1.0.0`, and declared Node.js `>=22.18`.
   - Removed unused `esbuild` and `autoprefixer` dependencies that could conflict with Vite package resolution.
   - Replaced the Unix-only `clean` script with a cross-platform Node.js implementation and enabled strict TypeScript checking.
-- **Gemini Runtime Configuration**:
-  - Added `GEMINI_MODEL` support for both QA and intelligence requests, with `gemini-2.5-flash` as the default.
-  - Replaced AI assertion collision-prone `Date.now()` identifiers with namespaced rule codes and unique UUID assertion/report IDs.
-  - Hardened untrusted prompt tag stripping and text sanitization for bidi and zero-width characters.
+- **Gemini Runtime Configuration (`server/geminiQa.ts`, `server/geminiIntelligence.ts`, `server/geminiErrors.ts`)**:
+  - Added `GEMINI_MODEL` support for both QA and intelligence requests (defaulting to `gemini-4-hydrogen`) with startup model validation, 45s timeouts, and structured status-based error routing.
+  - Replaced collision-prone millisecond IDs with `FIN-AI-101+` namespaced rule codes and UUID assertion/report identifiers.
+  - Hardened untrusted prompt boundaries with multi-pass delimiter stripping, per-request randomized boundary IDs (`<untrusted_screen_metadata_<id>>` / `<untrusted_screen_specification_<id>>`), and bidi/zero-width character sanitization.
 - **API Routing & Request Identity**:
   - `/api/*` requests that do not match a registered endpoint now return a JSON `404` instead of falling through to the SPA.
   - Mutating API endpoints now require an `Origin` header matching the request host; requests without an origin or with a mismatched origin are rejected.
@@ -58,7 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Wrapped untrusted screen metadata and specifications in `<untrusted_screen_metadata>` and `<untrusted_screen_specification>` prompt boundaries (`server/geminiQa.ts`) and added token/key log redaction (`sanitizeErrorForLog`).
   - Enforced `redirect: 'error'` and JSON `Content-Type` checks on upstream market API fetches (`server/marketData.ts`).
   - Blocked embedded URL credentials in `isSafeHttpUrl` and `isValidTargetRoute`, filtered `MarketFeedView` grounding links via `isSafeHttpUrl`, hardened `localStorage` report hydration (`src/App.tsx`), and expanded CSV formula escaping to handle leading whitespace (`/^\s*[=+\-@\t\r]/` in `src/lib/reportExport.ts`).
-- **Documentation (`README.md`, `CHANGELOG.md`)**: Reorganized `README.md` with clear sections, updated project file trees, API limits/guards, multi-criteria filtering docs, and verified security controls.
+- **Documentation (`README.md`, `CHANGELOG.md`, `.env.example`)**: Synchronized `README.md`, `.env.example`, and `CHANGELOG.md` with the current project layout (`AccessGate.tsx`, `src/lib/api.ts`, `server/marketAndGemini.test.ts`, `LICENSE`), `/api/auth/setup` endpoint, `gemini-4-hydrogen` default model, cookie attributes, rate limits, and market feed freshness/rounding behavior.
 
 ### Fixed
 - **Unauthenticated Request Resource Use**: Authenticates protected API requests before JSON body parsing or quota-consuming rate-limit accounting.
