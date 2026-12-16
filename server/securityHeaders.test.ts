@@ -202,7 +202,7 @@ test('createApp enforces auth, cross-origin, non-JSON, invalid schema, oversized
     });
     assert.equal(oversizedRes.status, 413);
 
-    // 6. Rate limiter triggers 429 after 15 requests on AI endpoints (4 already sent above)
+    // 6. Rate limiter triggers 429 after 15 requests on AI endpoints (2 already sent above; 403/415 rejected before limiter)
     let got429 = false;
     let retryAfterHeader: string | null = null;
     for (let i = 0; i < 15; i += 1) {
@@ -302,3 +302,58 @@ test('readAuthConfig fails closed on invalid password/secret and /api/auth/setup
     );
   }
 });
+
+test('SlidingWindowRateLimiter enforces 10,000-bucket hard cap and prunes stale entries', () => {
+  const limiter = new SlidingWindowRateLimiter(1000, 5);
+  const t0 = 100_000;
+
+  // Insert 10,050 active distinct keys within the current window
+  for (let i = 0; i < 10_050; i += 1) {
+    assert.equal(limiter.check(`ip-${i}`, t0).allowed, true);
+  }
+
+  // Oldest keys (ip-0..ip-49) were evicted by the 10,000 cap; newest key still tracked
+  const buckets = (limiter as unknown as { buckets: Map<string, unknown> }).buckets;
+  assert.ok(buckets.size <= 10_000);
+  assert.equal(buckets.has('ip-0'), false);
+  assert.equal(buckets.has('ip-10049'), true);
+
+  // After window elapses, stale keys are pruned cleanly
+  limiter.check('ip-fresh', t0 + 2000);
+  assert.equal(buckets.size, 1);
+});
+
+test('Cross-origin auth requests do not consume auth rate limiters and whitespace passwords fail setup', async () => {
+  const setupToken = 'one-time-setup-token-abc987';
+  const app = createApp({ authConfig: null, setupToken });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // Flood cross-origin POSTs (> 40 global auth limit); all must return 403 without exhausting rate limiters
+    for (let i = 0; i < 45; i += 1) {
+      const evilRes = await fetch(`${baseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { Origin: 'https://attacker.example', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ setupToken: 'bad', password: '                ' }),
+      });
+      assert.equal(evilRes.status, 403);
+    }
+
+    // Legitimate same-origin setup still gets processed (not 429) and rejects whitespace-only password with 400
+    const whitespaceRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ setupToken, password: '                    ' }),
+    });
+    assert.equal(whitespaceRes.status, 400);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+

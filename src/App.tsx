@@ -6,7 +6,7 @@ import type { WorkspaceTab } from './components/WorkspaceShell.tsx';
 import { isSafeHttpUrl } from './lib/marketUtils.ts';
 import { SAMPLE_COVERAGE_MODULES, SAMPLE_REPORTS } from './lib/sampleData.ts';
 import type { LiveMarketSnapshot, QaReport } from './lib/types.ts';
-import { isValidTargetRoute } from './lib/validation.ts';
+import { CHECK_SUITES, isValidTargetRoute, SCREEN_CATEGORIES } from './lib/validation.ts';
 import { readJsonResponse } from './lib/api.ts';
 
 const LandingPage = lazy(() => import('./components/LandingPage.tsx').then((m) => ({ default: m.LandingPage })));
@@ -29,6 +29,9 @@ function readInitialAutostart(): boolean {
   return params.get('autostart') === '1';
 }
 
+const VALID_SUITE_SET = new Set<string>(CHECK_SUITES);
+const VALID_CATEGORY_SET = new Set<string>(SCREEN_CATEGORIES);
+
 function isValidStoredAssertion(item: unknown): boolean {
   if (!item || typeof item !== 'object') return false;
   const a = item as Record<string, unknown>;
@@ -37,6 +40,7 @@ function isValidStoredAssertion(item: unknown): boolean {
     typeof a.ruleCode === 'string' &&
     typeof a.title === 'string' &&
     typeof a.suite === 'string' &&
+    VALID_SUITE_SET.has(a.suite) &&
     (a.status === 'passed' || a.status === 'warning' || a.status === 'failed') &&
     (a.severity === 'critical' ||
       a.severity === 'high' ||
@@ -56,11 +60,16 @@ function isValidStoredReport(item: unknown): item is QaReport {
     typeof r.id === 'string' &&
     typeof r.screenName === 'string' &&
     typeof r.category === 'string' &&
+    VALID_CATEGORY_SET.has(r.category) &&
     (r.status === 'passed' || r.status === 'warning' || r.status === 'failed') &&
     typeof r.passCount === 'number' &&
+    Number.isFinite(r.passCount) &&
     typeof r.warningCount === 'number' &&
+    Number.isFinite(r.warningCount) &&
     typeof r.failCount === 'number' &&
+    Number.isFinite(r.failCount) &&
     typeof r.durationMs === 'number' &&
+    Number.isFinite(r.durationMs) &&
     typeof r.executedAt === 'string' &&
     typeof r.summary === 'string' &&
     (r.source === 'sample' || r.source === 'gemini' || r.source === 'static' || r.source === 'mixed') &&
@@ -149,6 +158,7 @@ export default function App() {
   const marketRequestController = useRef<AbortController | null>(null);
   const healthCheckStartedRef = useRef(false);
   const hasUserMutatedReportsRef = useRef(false);
+  const isSigningOutRef = useRef(false);
 
   useEffect(
     () => () => {
@@ -174,6 +184,7 @@ export default function App() {
   }, [isDark]);
 
   useEffect(() => {
+    if (isSigningOutRef.current) return;
     if (!hasUserMutatedReportsRef.current && initialStorageState.skippedCorrupt > 0) {
       return;
     }
@@ -321,7 +332,8 @@ export default function App() {
   }
 
   async function handleSignOut() {
-    hasUserMutatedReportsRef.current = true;
+    isSigningOutRef.current = true;
+    hasUserMutatedReportsRef.current = false;
     healthCheckStartedRef.current = false;
     setCustomReports([]);
     setMarketSnapshot(null);

@@ -41,6 +41,7 @@ interface SessionResponse {
 }
 
 const MIN_PASSWORD_LENGTH = 16;
+const MAX_PASSWORD_LENGTH = 128;
 
 function syncInitialThemeClass() {
   if (typeof document === 'undefined') return;
@@ -146,8 +147,10 @@ export function AccessGate({ children }: { children: ReactNode }) {
       setFormError('Enter the one-time setup token from the server logs or environment.');
       return;
     }
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      setFormError(`Access password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+    if (!password.trim() || password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+      setFormError(
+        `Access password must be ${MIN_PASSWORD_LENGTH} to ${MAX_PASSWORD_LENGTH} characters and not blank.`
+      );
       return;
     }
     if (password !== confirmPassword) {

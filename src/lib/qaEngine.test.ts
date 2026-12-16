@@ -466,10 +466,13 @@ test('redactSensitiveText masks PANs, SSNs, emails, and account numbers without 
   assert.ok(result.redactedText.includes('100.50 USD'));
 
   const proseCheck = redactSensitiveText(
-    'Account: overdrawn state blocks order; Account is frozen. Contact qa@broker.example or 4532.0151.1283.0366, SSN 123 45 6789.'
+    'Account: overdrawn state blocks order; Account is frozen. Routing 021000021 and IBAN DE89370400440532013000. Contact qa@broker.example or 4532.0151.1283.0366, SSN 123 45 6789.'
   );
   assert.ok(proseCheck.redactedText.includes('Account: overdrawn state'));
   assert.ok(proseCheck.redactedText.includes('Account is frozen'));
+  assert.ok(!proseCheck.redactedText.includes('021000021'));
+  assert.ok(!proseCheck.redactedText.includes('DE89370400440532013000'));
+  assert.equal(proseCheck.counts.accountCount, 2);
   assert.ok(proseCheck.redactedText.includes('[REDACTED_EMAIL]'));
   assert.ok(proseCheck.redactedText.includes('[REDACTED_PAN]'));
   assert.ok(proseCheck.redactedText.includes('[REDACTED_SSN]'));

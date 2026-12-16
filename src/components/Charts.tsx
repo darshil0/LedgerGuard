@@ -127,9 +127,9 @@ export function PassFailBreakdownChart({ reports, onSelectReport }: PassFailChar
 
 export function CoverageModuleChart({ modules }: { modules: CoverageModule[] }) {
   const chartWidth = 520;
-  const chartHeight = 214;
   const barHeight = 18;
   const rowGap = 38;
+  const chartHeight = Math.max(110, modules.length * rowGap + 24);
   const labelWidth = 175;
   const barAreaWidth = chartWidth - labelWidth - 52;
 
@@ -163,76 +163,82 @@ export function CoverageModuleChart({ modules }: { modules: CoverageModule[] }) 
         </div>
       </div>
 
-      <div className="w-full overflow-x-auto">
-        <svg
-          viewBox={`0 0 ${chartWidth} ${chartHeight}`}
-          className="w-full h-auto min-w-[360px]"
-          role="img"
-          aria-label="Horizontal bar chart showing branch test coverage for financial logic modules"
-        >
-          {/* 85% Release Target Guideline */}
-          <line
-            x1={labelWidth + barAreaWidth * 0.85}
-            y1={4}
-            x2={labelWidth + barAreaWidth * 0.85}
-            y2={chartHeight - 18}
-            stroke="currentColor"
-            className="text-slate-300 dark:text-slate-700"
-            strokeDasharray="3 3"
-            strokeWidth={1}
-          />
-          <text
-            x={labelWidth + barAreaWidth * 0.85}
-            y={chartHeight - 4}
-            textAnchor="middle"
-            className="fill-slate-400 dark:fill-slate-500 text-[10px] font-mono"
+      {modules.length === 0 ? (
+        <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+          No coverage modules available to chart.
+        </div>
+      ) : (
+        <div className="w-full overflow-x-auto">
+          <svg
+            viewBox={`0 0 ${chartWidth} ${chartHeight}`}
+            className="w-full h-auto min-w-[360px]"
+            role="img"
+            aria-label="Horizontal bar chart showing branch test coverage for financial logic modules"
           >
-            85% Target
-          </text>
+            {/* 85% Release Target Guideline */}
+            <line
+              x1={labelWidth + barAreaWidth * 0.85}
+              y1={4}
+              x2={labelWidth + barAreaWidth * 0.85}
+              y2={chartHeight - 18}
+              stroke="currentColor"
+              className="text-slate-300 dark:text-slate-700"
+              strokeDasharray="3 3"
+              strokeWidth={1}
+            />
+            <text
+              x={labelWidth + barAreaWidth * 0.85}
+              y={chartHeight - 4}
+              textAnchor="middle"
+              className="fill-slate-400 dark:fill-slate-500 text-[10px] font-mono"
+            >
+              85% Target
+            </text>
 
-          {modules.slice(0, 5).map((mod, idx) => {
-            const y = 10 + idx * rowGap;
-            const fileName = mod.modulePath.split('/').pop() ?? mod.modulePath;
-            const width = Math.max(4, (mod.branchCoverage / 100) * barAreaWidth);
-            const meetsTarget = mod.branchCoverage >= 85;
+            {modules.map((mod, idx) => {
+              const y = 10 + idx * rowGap;
+              const fileName = mod.modulePath.split('/').pop() ?? mod.modulePath;
+              const width = Math.max(4, (mod.branchCoverage / 100) * barAreaWidth);
+              const meetsTarget = mod.branchCoverage >= 85;
 
-            return (
-              <g key={mod.id}>
-                <text
-                  x={0}
-                  y={y + 13}
-                  className="fill-slate-700 dark:fill-slate-300 text-[11px] font-mono"
-                >
-                  {fileName}
-                </text>
-                <rect
-                  x={labelWidth}
-                  y={y}
-                  width={barAreaWidth}
-                  height={barHeight}
-                  rx={3}
-                  className="fill-slate-100 dark:fill-slate-800/80"
-                />
-                <rect
-                  x={labelWidth}
-                  y={y}
-                  width={width}
-                  height={barHeight}
-                  rx={3}
-                  className={meetsTarget ? 'fill-blue-500' : 'fill-amber-500'}
-                />
-                <text
-                  x={labelWidth + barAreaWidth + 8}
-                  y={y + 13}
-                  className="fill-slate-700 dark:fill-slate-200 text-[11px] font-mono tabular-nums"
-                >
-                  {mod.branchCoverage.toFixed(1)}%
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-      </div>
+              return (
+                <g key={mod.id}>
+                  <text
+                    x={0}
+                    y={y + 13}
+                    className="fill-slate-700 dark:fill-slate-300 text-[11px] font-mono"
+                  >
+                    {fileName}
+                  </text>
+                  <rect
+                    x={labelWidth}
+                    y={y}
+                    width={barAreaWidth}
+                    height={barHeight}
+                    rx={3}
+                    className="fill-slate-100 dark:fill-slate-800/80"
+                  />
+                  <rect
+                    x={labelWidth}
+                    y={y}
+                    width={width}
+                    height={barHeight}
+                    rx={3}
+                    className={meetsTarget ? 'fill-blue-500' : 'fill-amber-500'}
+                  />
+                  <text
+                    x={labelWidth + barAreaWidth + 8}
+                    y={y + 13}
+                    className="fill-slate-700 dark:fill-slate-200 text-[11px] font-mono tabular-nums"
+                  >
+                    {mod.branchCoverage.toFixed(1)}%
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      )}
     </section>
   );
 }

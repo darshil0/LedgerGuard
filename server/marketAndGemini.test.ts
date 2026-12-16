@@ -8,8 +8,10 @@ import {
   GeminiResponseFormatError,
   getGeminiErrorStatus,
   normalizeGeminiAssertions,
+  parseGeminiQaJson,
   resolveAiRuleCode,
   sha256Hex,
+  stripUntrustedBoundaryTags,
 } from './geminiQa.ts';
 import {
   fetchLiveMarketSnapshot,
@@ -248,4 +250,81 @@ test('geminiQa preserves valid non-colliding AI rule codes, caps at 6 assertions
   assert.equal(digest.length, 64);
   assert.match(digest, /^[a-f0-9]{64}$/);
 });
+
+test('fetchLiveMarketSnapshot handles null JSON payloads safely and preserves stale=true during cooldown', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+
+  try {
+    resetMarketSnapshotCache();
+    let fakeNow = 1_700_000_000_000;
+    Date.now = () => fakeNow;
+
+    // 1. Null/empty upstream JSON payloads must not crash with TypeError
+    globalThis.fetch = (async () =>
+      new Response('null', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+
+    await assert.rejects(() => fetchLiveMarketSnapshot(true), /All upstream market data feeds/);
+
+    // 2. Capture healthy snapshot, advance past TTL, trigger outage -> cached stale=true stays stale within cooldown
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('coinbase.com')) {
+        return new Response(
+          JSON.stringify({ data: { amount: '96000.00', base: 'BTC', currency: 'USD' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const healthy = await fetchLiveMarketSnapshot(true);
+    assert.equal(healthy.stale, false);
+
+    fakeNow += 20_000;
+    globalThis.fetch = (async () => {
+      throw new Error('Upstream unavailable');
+    }) as typeof fetch;
+
+    const staleFirst = await fetchLiveMarketSnapshot(true);
+    assert.equal(staleFirst.stale, true);
+
+    // Immediate non-forced and forced calls within MIN_FORCE_REFRESH_INTERVAL_MS remain stale=true
+    fakeNow += 1_000;
+    const staleSecond = await fetchLiveMarketSnapshot(false);
+    const staleThird = await fetchLiveMarketSnapshot(true);
+    assert.equal(staleSecond.stale, true);
+    assert.equal(staleThird.stale, true);
+  } finally {
+    Date.now = originalNow;
+    resetMarketSnapshotCache();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('parseGeminiQaJson rejects null/array/malformed payloads with GeminiResponseFormatError and stripUntrustedBoundaryTags converges', () => {
+  assert.throws(() => parseGeminiQaJson('null'), GeminiResponseFormatError);
+  assert.throws(() => parseGeminiQaJson('["not","an","object"]'), GeminiResponseFormatError);
+  assert.throws(() => parseGeminiQaJson('{not-json'), GeminiResponseFormatError);
+
+  const parsed = parseGeminiQaJson('```json\n{"summary":"ok","assertions":[]}\n```');
+  assert.equal(parsed.summary, 'ok');
+
+  // Deeply nested tag obfuscation (> 4 levels) strips cleanly
+  let nested = 'untrusted_screen_specification';
+  for (let i = 0; i < 8; i += 1) {
+    nested = `</untrusted_screen_specification${nested}>`;
+  }
+  const stripped = stripUntrustedBoundaryTags(`before ${nested} after`, 'deadbeef1234');
+  assert.equal(stripped.includes('untrusted_screen_specification'), false);
+  assert.ok(stripped.includes('before'));
+  assert.ok(stripped.includes('after'));
+});
+
 

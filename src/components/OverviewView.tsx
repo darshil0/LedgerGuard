@@ -93,7 +93,9 @@ export function OverviewView({
             </span>
             <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
               {marketSnapshot
-                ? `${liveSourcesCount}/${marketSnapshot.sources.length} feeds live · ${formatUtcShort(marketSnapshot.fetchedAt)}`
+                ? marketSnapshot.stale
+                  ? `Cached snapshot (upstream recovering) · ${formatUtcShort(marketSnapshot.fetchedAt)}`
+                  : `${liveSourcesCount}/${marketSnapshot.sources.length} feeds live · ${formatUtcShort(marketSnapshot.fetchedAt)}`
                 : isLoadingMarket
                   ? 'Connecting to live feeds...'
                   : marketError ?? 'Feeds idle'}

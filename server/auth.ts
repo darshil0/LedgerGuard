@@ -72,7 +72,7 @@ export function isValidPasswordCandidate(password: unknown): password is string 
   if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
     return false;
   }
-  if (PLACEHOLDER_PASSWORDS.has(password.trim())) {
+  if (!password.trim() || PLACEHOLDER_PASSWORDS.has(password.trim())) {
     return false;
   }
   return true;

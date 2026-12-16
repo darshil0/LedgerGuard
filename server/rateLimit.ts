@@ -44,12 +44,17 @@ export class SlidingWindowRateLimiter {
     active.push(now);
     this.buckets.set(key, { timestamps: active });
 
-    // Periodically prune stale buckets to prevent unbounded memory growth
+    // Periodically prune stale buckets and enforce a hard cap to prevent unbounded memory growth
     if (this.buckets.size > 2000) {
       for (const [k, v] of this.buckets.entries()) {
         if (v.timestamps.every((ts) => ts <= cutoff)) {
           this.buckets.delete(k);
         }
+      }
+      while (this.buckets.size > 10_000) {
+        const oldestKey = this.buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.buckets.delete(oldestKey);
       }
     }
 

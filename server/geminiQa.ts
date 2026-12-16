@@ -134,6 +134,38 @@ export function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
+export function stripUntrustedBoundaryTags(value: string, boundaryId = ''): string {
+  let cleaned = sanitizeText(value);
+  for (let pass = 0; pass < 32; pass += 1) {
+    const next = cleaned
+      .replace(/<\/?[^>]*(?:untrusted_screen(?:_metadata|_specification))[^>]*>/gi, '')
+      .replaceAll(boundaryId, '');
+    if (next === cleaned) break;
+    cleaned = next;
+  }
+  return sanitizeText(cleaned);
+}
+
+export function parseGeminiQaJson(rawText: string): RawGeminiQaResponse {
+  const normalizedJsonText = rawText
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+
+  try {
+    const rawParsed = JSON.parse(normalizedJsonText) as unknown;
+    if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+      throw new GeminiResponseFormatError('Received non-object JSON response from Gemini QA model.');
+    }
+    return rawParsed as RawGeminiQaResponse;
+  } catch (err) {
+    if (err instanceof GeminiResponseFormatError) {
+      throw err;
+    }
+    throw new GeminiResponseFormatError('Received malformed JSON response from Gemini QA model.');
+  }
+}
+
 export async function analyzeFinancialScreen(
   req: QaAnalysisRequest,
   liveSnapshot?: LiveMarketSnapshot | null,
@@ -181,17 +213,7 @@ export async function analyzeFinancialScreen(
       ? `\nLive Market Reference Context:\n${summarizeSnapshotForPrompt(liveSnapshot)}`
       : null;
 
-  const stripUntrustedTags = (value: string): string => {
-    let cleaned = sanitizeText(value);
-    for (let pass = 0; pass < 4; pass += 1) {
-      const next = cleaned
-        .replace(/<\/?[^>]*(?:untrusted_screen(?:_metadata|_specification))[^>]*>/gi, '')
-        .replaceAll(boundaryId, '');
-      if (next === cleaned) break;
-      cleaned = next;
-    }
-    return sanitizeText(cleaned);
-  };
+  const stripUntrustedTags = (value: string): string => stripUntrustedBoundaryTags(value, boundaryId);
 
   const safeScreenNameForPrompt = stripUntrustedTags(screenNameRedacted.redactedText);
   const safeTargetRouteForPrompt = targetRouteRedacted
@@ -295,17 +317,7 @@ export async function analyzeFinancialScreen(
 
   const rawText = extractGeminiResponseText(response, 'Gemini QA model');
 
-  const normalizedJsonText = rawText
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '')
-    .trim();
-
-  let parsed: RawGeminiQaResponse = {};
-  try {
-    parsed = JSON.parse(normalizedJsonText) as RawGeminiQaResponse;
-  } catch {
-    throw new GeminiResponseFormatError('Received malformed JSON response from Gemini QA model.');
-  }
+  const parsed = parseGeminiQaJson(rawText);
 
   const staticAssertions = runStaticFinancialChecks(req);
   const aiAssertions = normalizeGeminiAssertions(parsed, req.suites);

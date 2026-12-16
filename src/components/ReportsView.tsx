@@ -661,21 +661,23 @@ export function ReportsView({
                           ? 'Static Rules'
                           : 'Gemini'}
                   </span>
+                  {activeReport.modelUsed && <span>Model: {activeReport.modelUsed}</span>}
                   {activeReport.requestId && <span>Req: {activeReport.requestId.slice(0, 8)}</span>}
                   {activeReport.inputHash && <span>Input SHA: {activeReport.inputHash}</span>}
+                  {activeReport.promptHash && <span>Prompt SHA: {activeReport.promptHash}</span>}
                   {activeReport.redactionSummary &&
-                    activeReport.redactionSummary.panCount +
-                      activeReport.redactionSummary.ssnCount +
-                      activeReport.redactionSummary.accountCount >
-                      0 && (
-                      <span className="text-amber-700 dark:text-amber-400">
-                        Redacted{' '}
-                        {activeReport.redactionSummary.panCount +
-                          activeReport.redactionSummary.ssnCount +
-                          activeReport.redactionSummary.accountCount}{' '}
-                        sensitive token(s)
-                      </span>
-                    )}
+                    (() => {
+                      const totalRedacted =
+                        activeReport.redactionSummary.panCount +
+                        activeReport.redactionSummary.ssnCount +
+                        activeReport.redactionSummary.accountCount +
+                        (activeReport.redactionSummary.piiCount ?? 0);
+                      return totalRedacted > 0 ? (
+                        <span className="text-amber-700 dark:text-amber-400">
+                          Redacted {totalRedacted} sensitive token(s)
+                        </span>
+                      ) : null;
+                    })()}
                 </div>
 
                 {(activeReport.marketContextSummary ||

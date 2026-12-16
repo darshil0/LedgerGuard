@@ -46,7 +46,7 @@ const FOCUS_OPTIONS: Array<{ id: IntelligenceFocus; label: string; description: 
   {
     id: 'order-execution',
     label: 'Order Execution & Slippage',
-    description: 'Tick precision, depth & cross-venue spreads',
+    description: 'Tick precision, depth & spot-vs-index spreads',
   },
   {
     id: 'fx-margin',
@@ -156,7 +156,7 @@ export function MarketFeedView({
       specification: [
         `Screen under audit: Live Market Execution & Margin Ticket captured at ${snapshot?.fetchedAt ?? new Date().toISOString()}.`,
         quoteText ? `Attached Market Reference Snapshot: ${quoteText}.` : '',
-        spreadText ? `Measured Cross-Venue Divergence: ${spreadText}.` : '',
+        spreadText ? `Measured Spot vs. Index Divergence: ${spreadText}.` : '',
         'Audit objectives: inspect ticket price quantization, quote-age handling during volatility spikes, and order execution confirmation behavior.',
       ]
         .filter(Boolean)
@@ -393,7 +393,7 @@ export function MarketFeedView({
           )}
         </section>
 
-        {/* Cross-Venue Spread Monitor */}
+        {/* Spot vs. Index Spread Monitor */}
         <section
           aria-labelledby="spread-monitor-heading"
           className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-5 space-y-4"
@@ -403,7 +403,7 @@ export function MarketFeedView({
               id="spread-monitor-heading"
               className="text-sm font-semibold text-slate-900 dark:text-white"
             >
-              Cross-Venue Spread Monitor
+              Spot vs. Index Spread Monitor
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Live price divergence between Coinbase Spot and CoinGecko reference feeds
@@ -449,7 +449,7 @@ export function MarketFeedView({
           )}
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800/80 leading-relaxed">
-            Use cross-venue basis drift to verify stale-quote locks and price-band slippage alerts
+            Use spot-vs-index basis drift to verify stale-quote locks and price-band slippage alerts
             in order execution tickets.
           </p>
         </section>

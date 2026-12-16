@@ -79,7 +79,7 @@ export function LandingPage({
         </div>
       </header>
 
-      <main id="top">
+      <main id="top" className="scroll-mt-20">
         {/* Hero Section */}
         <section className="max-w-6xl mx-auto px-4 sm:px-6 pt-12 pb-12 lg:pt-20 lg:pb-16">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
@@ -179,7 +179,7 @@ export function LandingPage({
         {/* Capabilities Bento Section (Asymmetric 7/5 + 5/7) */}
         <section
           id="capabilities"
-          className="border-t border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C111C]"
+          className="scroll-mt-20 border-t border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C111C]"
         >
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-16">
             <div className="max-w-2xl">
@@ -233,7 +233,7 @@ export function LandingPage({
 
               <div
                 id="coverage"
-                className="lg:col-span-5 p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F1623] flex flex-col justify-between gap-4"
+                className="scroll-mt-20 lg:col-span-5 p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F1623] flex flex-col justify-between gap-4"
               >
                 <div>
                   <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -260,7 +260,7 @@ export function LandingPage({
                   </h3>
                   <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
                     Captures live spot crypto, ECB FX benchmarks, and U.S. Treasury rates to
-                    compute cross-venue spreads and surface real-time QA watchlist risks.
+                    compute spot-vs-index spreads and surface real-time QA watchlist risks.
                   </p>
                 </div>
                 <button
@@ -278,7 +278,7 @@ export function LandingPage({
         {/* Sample Audits Preview */}
         <section
           id="sample-reports"
-          className="border-t border-slate-200 dark:border-slate-800/90"
+          className="scroll-mt-20 border-t border-slate-200 dark:border-slate-800/90"
         >
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-16">
             <div className="flex flex-wrap items-end justify-between gap-4 mb-8">

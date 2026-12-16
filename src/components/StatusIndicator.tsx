@@ -55,13 +55,18 @@ export const SUITE_DISPLAY_NAMES: Record<CheckSuiteId, string> = {
 export function formatUtcShort(iso: string): string {
   try {
     const date = new Date(iso);
-    return date.toLocaleString('en-US', {
+    if (Number.isNaN(date.getTime())) {
+      return iso;
+    }
+    const formatted = date.toLocaleString('en-US', {
+      timeZone: 'UTC',
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-      hour12: false,
+      hourCycle: 'h23',
     });
+    return `${formatted} UTC`;
   } catch {
     return iso;
   }

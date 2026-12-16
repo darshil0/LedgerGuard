@@ -177,7 +177,9 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
 
   for (const item of cbPairs) {
     if (item.res.status === 'fulfilled') {
-      const amount = Number(item.res.value.data.data?.amount);
+      const payload = item.res.value.data;
+      const amount =
+        payload && typeof payload === 'object' ? Number(payload.data?.amount) : Number.NaN;
       if (Number.isFinite(amount) && amount > 0) {
         cbLatency = Math.max(cbLatency, item.res.value.latencyMs);
         cbSuccess += 1;
@@ -208,7 +210,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
   });
 
   // 2. CoinGecko Market Index API
-  if (cgRes.status === 'fulfilled') {
+  if (cgRes.status === 'fulfilled' && cgRes.value.data && typeof cgRes.value.data === 'object') {
     const cgData = cgRes.value.data;
     const mapping: Array<{ id: string; symbol: string; decimals: number }> = [
       { id: 'bitcoin', symbol: 'BTC-USD', decimals: 2 },
@@ -218,7 +220,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     let cgCount = 0;
     for (const entry of mapping) {
       const row = cgData[entry.id];
-      if (row && typeof row.usd === 'number' && row.usd > 0) {
+      if (row && typeof row === 'object' && typeof row.usd === 'number' && Number.isFinite(row.usd) && row.usd > 0) {
         cgCount += 1;
         const updatedAtMs =
           typeof row.last_updated_at === 'number' && row.last_updated_at > 0
@@ -254,12 +256,18 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       name: 'CoinGecko Market API (Index)',
       status: 'unavailable',
       latencyMs: 0,
-      error: cgRes.reason instanceof Error ? cgRes.reason.message : 'Request failed',
+      error: cgRes.status === 'rejected' && cgRes.reason instanceof Error ? cgRes.reason.message : 'Request failed',
     });
   }
 
   // 3. Frankfurter / European Central Bank Daily FX Reference Rates
-  if (fxRes.status === 'fulfilled' && fxRes.value.data.rates) {
+  if (
+    fxRes.status === 'fulfilled' &&
+    fxRes.value.data &&
+    typeof fxRes.value.data === 'object' &&
+    fxRes.value.data.rates &&
+    typeof fxRes.value.data.rates === 'object'
+  ) {
     const rates = fxRes.value.data.rates;
     const fxDate = sanitizeDateLabel(fxRes.value.data.date, fetchedAt);
     let fxCount = 0;
@@ -322,6 +330,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       name: 'ECB Daily FX Reference',
       status: fxCount > 0 ? 'live' : 'unavailable',
       latencyMs: fxRes.value.latencyMs,
+      error: fxCount > 0 ? undefined : 'No rates returned',
     });
   } else {
     sources.push({
@@ -334,7 +343,12 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
   }
 
   // 4. U.S. Department of the Treasury Fiscal Data (Monthly Avg. Interest Rates on Outstanding Debt)
-  if (trRes.status === 'fulfilled' && Array.isArray(trRes.value.data.data)) {
+  if (
+    trRes.status === 'fulfilled' &&
+    trRes.value.data &&
+    typeof trRes.value.data === 'object' &&
+    Array.isArray(trRes.value.data.data)
+  ) {
     const rows = trRes.value.data.data;
     const wanted = new Set(['Treasury Bills', 'Treasury Notes', 'Treasury Bonds']);
     const seenSecurities = new Set<string>();
@@ -368,6 +382,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       name: 'U.S. Treasury Avg. Debt Rates',
       status: trCount > 0 ? 'live' : 'unavailable',
       latencyMs: trRes.value.latencyMs,
+      error: trCount > 0 ? undefined : 'No rates returned',
     });
   } else {
     sources.push({
@@ -381,11 +396,17 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
 
   if (quotes.length === 0) {
     if (cachedSnapshot && now - cachedSnapshot.fetchedAtMs <= STALE_WHILE_ERROR_MS) {
-      return {
+      const staleSnapshot: LiveMarketSnapshot = {
         ...cachedSnapshot.data,
         stale: true,
         sources,
       };
+      cachedSnapshot = {
+        data: staleSnapshot,
+        fetchedAtMs: cachedSnapshot.fetchedAtMs,
+        expiresAt: now + MIN_FORCE_REFRESH_INTERVAL_MS,
+      };
+      return staleSnapshot;
     }
     throw new Error('All upstream market data feeds are currently unavailable.');
   }

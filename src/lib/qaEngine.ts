@@ -45,8 +45,12 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
 
   const NEGATION_PRECEDING_RE = /\b(?:no|not|never|without|lacks?|missing|omits?|omitted|absent)\b/i;
   const DOUBLE_NEGATION_VERB_RE = /\b(?:no|not|never)\s+(?:hides?|omits?|conceals?|skips?)\s*$/i;
-  const SUFFIX_MISSING_RE = /^\s*(?:is|are|was|were)?\s*(?:missing|omitted|absent|unavailable|skipped)\b/i;
-  const SUFFIX_DISABLED_RE = /^\s*(?:modal|dialog|check|checks|key|keys|validation)?\s*(?:is|are|was|were)\s*disabled\b/i;
+  const SUFFIX_MISSING_RE =
+    /^\s*(?:modal|dialog|step|check|checks|key|keys|validation|screen|flow|banner|control|warning)?\s*(?:is|are|was|were)?\s*(?:missing|omitted|absent|unavailable|skipped)\b/i;
+  const SUFFIX_DISABLED_RE =
+    /^\s*(?:modal|dialog|step|check|checks|key|keys|validation|guardrail|guardrails)?\s*(?:is|are|was|were)\s*disabled\b/i;
+  const DISABLED_SAFEGUARD_SUBJECT_RE =
+    /\b(?:confirmation|confirm|modal|dialog|idempotency|check|checks|key|keys|validation|guardrail|guardrails|limit|limits|disclosure|disclosures)\s+(?:is|are|was|were)?\s*$/i;
 
   const isTermNegatedInClause = (clause: string, matchStart: number, matchText: string): boolean => {
     const before = clause.slice(0, matchStart);
@@ -58,6 +62,10 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
       NEGATION_PRECEDING_RE.test(recentBefore) &&
       !DOUBLE_NEGATION_VERB_RE.test(recentBefore)
     ) {
+      return true;
+    }
+
+    if (/^disable/i.test(matchText) && DISABLED_SAFEGUARD_SUBJECT_RE.test(recentBefore)) {
       return true;
     }
 
@@ -579,9 +587,6 @@ export function filterReportsWithAssertions(
     );
 
     if (screenOrRouteMatched) {
-      if (structuralAssertions.length === 0 && report.assertions.length > 0) {
-        continue;
-      }
       entries.push({
         report,
         assertions: structuralAssertions,

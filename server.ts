@@ -208,9 +208,9 @@ export function createApp(options: AppOptions = {}) {
 
   app.post(
     '/api/auth/setup',
+    requireJsonAndSameOrigin,
     globalAuthLimiter,
     authLimiter,
-    requireJsonAndSameOrigin,
     express.json({ limit: '4kb' }),
     async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -248,9 +248,9 @@ export function createApp(options: AppOptions = {}) {
 
   app.post(
     '/api/auth/login',
+    requireJsonAndSameOrigin,
     globalAuthLimiter,
     authLimiter,
-    requireJsonAndSameOrigin,
     express.json({ limit: '4kb' }),
     async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -309,8 +309,8 @@ export function createApp(options: AppOptions = {}) {
   app.post(
     '/api/market/intelligence',
     requireAuthenticated,
-    aiLimiter,
     requireJsonAndSameOrigin,
+    aiLimiter,
     express.json({ limit: '32kb' }),
     async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -351,8 +351,8 @@ export function createApp(options: AppOptions = {}) {
   app.post(
     '/api/qa/analyze',
     requireAuthenticated,
-    aiLimiter,
     requireJsonAndSameOrigin,
+    aiLimiter,
     express.json({ limit: '6mb' }),
     async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -485,6 +485,7 @@ async function startServer() {
       process.exit(1);
     }, 10_000).unref();
     const closeHttpServer = new Promise<void>((resolve, reject) => {
+      server.closeIdleConnections?.();
       server.close((error) => (error ? reject(error) : resolve()));
     });
     const closeTasks = [closeHttpServer];

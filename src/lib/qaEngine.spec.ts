@@ -243,6 +243,17 @@ describe('runStaticFinancialChecks', () => {
     const warnChecks = runStaticFinancialChecks(allWarn);
     expect(warnChecks).toHaveLength(3);
     expect(warnChecks.every((c) => c.status === 'warning')).toBe(true);
+
+    const suffixNegated: QaAnalysisRequest = {
+      screenName: 'Order Ticket',
+      category: 'Order Execution',
+      environment: 'Staging',
+      specification: 'Confirmation modal is missing. Confirmation modal is disabled.',
+      suites: ['guardrails'],
+    };
+    const [suffixGuard] = runStaticFinancialChecks(suffixNegated);
+    expect(suffixGuard.ruleCode).toBe('FIN-GRD-002');
+    expect(suffixGuard.status).toBe('failed');
   });
 });
 

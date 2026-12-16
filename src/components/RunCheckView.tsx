@@ -150,6 +150,15 @@ export function RunCheckView({
       return;
     }
 
+    if (file.size === 0) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        screenshotBase64: 'Selected screenshot file is empty.',
+      }));
+      event.target.value = '';
+      return;
+    }
+
     if (file.size > MAX_FILE_BYTES) {
       setFieldErrors((prev) => ({
         ...prev,
@@ -508,7 +517,7 @@ export function RunCheckView({
               </p>
             )}
             <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Card numbers (PAN), SSNs, and labeled account or routing numbers are automatically redacted before model submission.
+              Card numbers (PAN), SSNs, labeled account/routing numbers, emails, phone numbers, and API tokens are automatically redacted before model submission.
             </p>
           </div>
 
@@ -712,7 +721,7 @@ export function RunCheckView({
                 className="mt-0.5 rounded border-slate-300 dark:border-slate-700 accent-blue-600 focus:ring-blue-500"
               />
               <span className="text-slate-700 dark:text-slate-200 leading-relaxed">
-                Ground audit with live market rates &amp; Google Search
+                Ground audit with live market rates (Coinbase, CoinGecko, ECB FX &amp; U.S. Treasury)
               </span>
             </label>
 
