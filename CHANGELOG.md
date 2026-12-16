@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Bounded Client Requests and Local Report Storage**:
   - Added explicit cancellation and timeouts for QA, market refresh, and intelligence requests, and surfaced non-JSON proxy responses as actionable errors.
   - Added v1 report-storage migration, cross-tab reconciliation, a 100-report/2 MB limit, and visible storage failure notices.
-- **Automated CI Workflow (`.github/workflows/ci.yml`, `bun.lock`)**: Added Node.js 22 (`actions/setup-node@v4`) + Bun (`oven-sh/setup-bun@v2`) verification with read-only permissions, concurrency cancellation, manual `workflow_dispatch`, frozen-lockfile install (with `bun.lock` workspace name synced to `ledgerguard`), strict TypeScript checking, 29 unit/security tests, production client build, and Node.js `server.ts` entrypoint verification.
+- **Automated CI Workflow (`.github/workflows/ci.yml`, `bun.lock`)**: Added Node.js 22 (`actions/setup-node@v4`) + Bun (`oven-sh/setup-bun@v2`) verification with read-only permissions, concurrency cancellation, manual `workflow_dispatch`, frozen-lockfile install (with `bun.lock` workspace name synced to `ledgerguard`), strict TypeScript checking, unit/security and Vitest suites (56 tests total), production client build, and Node.js `server.ts` entrypoint verification.
 - **Multi-Criteria Search & Filtering (`ReportsView`, `src/lib/qaEngine.ts`, `CoverageView`)**:
   - Added unified search across rule codes, screen names, target routes, assertion titles, expected/observed details, and remediation notes.
   - Added combinable filters for assertion status (`all`, `failed`, `warning`, `passed`), severity (`critical`, `high`, `medium`, `low`), financial domain category, and QA check suite (`filterReportsWithAssertions`, `flattenFilteredAssertions`).
@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Historical Security Notes (`walkthrough.md`)**: Recorded the original baseline review findings and verification traces; the document is explicitly marked as historical.
 - **Interactive Recharts Severity Visualization (`SeverityBreakdownChart`)**: Added an interactive Recharts breakdown of QA assertion failures and warnings by severity tier (**Critical**, **Warning**, **Info**) on the Overview dashboard (`OverviewView`), supporting Bar and Donut chart modes, custom theme-aware tooltips, clickable bars/slices/legend filters, and one-click drill-down to matching audit reports.
 - **Severity Aggregation Logic (`src/lib/qaEngine.ts`)**: Added `classifyAssertionSeverityTier` and `computeSeverityBreakdown` pure functions along with unit test coverage in `src/lib/qaEngine.test.ts`.
+- **Vitest Unit & Coverage Suite (`vitest.config.ts`, `src/lib/qaEngine.spec.ts`, `src/lib/marketUtils.spec.ts`)**: Added 27 Vitest unit tests with `@vitest/coverage-v8` thresholds covering `qaEngine.ts` (98.57% statements, 100% functions, 99.47% lines) and `marketUtils.ts` (100% statements/branches/functions/lines), integrated alongside the 29 `node:test` integration/security tests under `npm test`, `npm run test:unit`, and `npm run test:coverage`.
 - **Expanded Automated Test Suite**: Added focused unit and HTTP integration coverage across authentication, financial QA rules, market data, exports, and server security controls.
 
 ### Changed

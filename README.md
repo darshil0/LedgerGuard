@@ -118,6 +118,7 @@ All API responses enforce `Cache-Control: no-store` and attach a unique `X-Reque
 ├── package.json                        # Dependencies and npm/bun scripts
 ├── tsconfig.json                       # Strict TypeScript configuration
 ├── vite.config.ts                      # Vite 8 build and manual vendor chunk configuration
+├── vitest.config.ts                    # Vitest and v8 coverage thresholds for qaEngine and marketUtils
 ├── server.ts                           # Express server, auth gate, security headers, origin/JSON guards, API routes
 ├── server/
 │   ├── auth.ts                         # scrypt password verification, signed HttpOnly sessions, and auth middleware
@@ -154,8 +155,10 @@ All API responses enforce `Cache-Control: no-store` and attach a unique `X-Reque
         ├── marketUtils.ts              # Banker rounding, basis-point spread math, quote formatting, safe HTTP URL filtering
         ├── reportExport.ts             # JSON and UTF-8 BOM CSV serialization with formula escaping
         ├── sampleData.ts               # Sample reports, coverage modules, and preset scenarios
-        ├── qaEngine.test.ts            # Unit tests for validation, image headers, privacy redaction, filters, static checks
-        ├── marketUtils.test.ts         # Unit tests for banker rounding, spreads, formatting, URL filtering
+        ├── qaEngine.spec.ts            # Vitest suite covering qaEngine checks, metrics, filtering, and severity breakdown
+        ├── qaEngine.test.ts            # node:test suite for validation, image headers, privacy redaction, filters, static checks
+        ├── marketUtils.spec.ts         # Vitest suite achieving 100% coverage of rounding, spreads, formatting, URL checks
+        ├── marketUtils.test.ts         # node:test suite for spreads, formatting, credential/scheme URL filtering
         └── reportExport.test.ts        # Unit tests for JSON/CSV formatting and CSV injection safety
 ```
 
@@ -186,8 +189,14 @@ npm run dev
 # Run strict TypeScript type check
 npm run lint
 
-# Run unit and server security/API integration tests (29 tests)
+# Run full test suite (29 node:test integration/unit tests + 27 Vitest tests)
 npm run test
+
+# Run Vitest unit suite only
+npm run test:unit
+
+# Run Vitest with v8 coverage report (thresholds enforced in vitest.config.ts)
+npm run test:coverage
 
 # Build production client bundle
 npm run build
@@ -195,7 +204,7 @@ npm run build
 # Start production server (Node >=22.18; serves dist/ and /api/*)
 npm run start
 
-# Remove generated build artifacts (cross-platform)
+# Remove generated build and coverage artifacts (cross-platform)
 npm run clean
 ```
 
