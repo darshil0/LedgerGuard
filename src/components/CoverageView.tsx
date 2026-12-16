@@ -43,25 +43,37 @@ export function CoverageView({ modules, onFindRuleInReports }: CoverageViewProps
 
   return (
     <div className="space-y-6">
+      <div
+        role="note"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 px-4 py-3 text-xs text-slate-600 dark:text-slate-300"
+      >
+        <strong className="text-slate-900 dark:text-white">Illustrative Reference Data:</strong>{' '}
+        These sample financial domain modules illustrate invariant-to-rule mapping. Aggregate statement and branch percentages display <span className="font-mono">N/A</span> unless raw covered/total counts are supplied.
+      </div>
+
       {/* Coverage Summary Strip */}
       <section aria-label="Coverage summary metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Statement Coverage</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Weighted Statement Coverage</p>
           <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {stats.avgStatements.toFixed(1)}%
+            {stats.avgStatementsRaw !== null ? `${stats.avgStatementsRaw.toFixed(1)}%` : 'N/A'}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Across {modules.length} core domain modules
+            {stats.avgStatementsRaw !== null
+              ? `Across ${modules.length} core domain modules`
+              : `Unweighted sample avg: ${stats.avgStatements.toFixed(1)}%`}
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Branch Coverage</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Weighted Branch Coverage</p>
           <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {stats.avgBranches.toFixed(1)}%
+            {stats.avgBranchesRaw !== null ? `${stats.avgBranchesRaw.toFixed(1)}%` : 'N/A'}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Target release gate: 85.0%
+            {stats.avgBranchesRaw !== null
+              ? 'Target release gate: 85.0%'
+              : `Unweighted sample avg: ${stats.avgBranches.toFixed(1)}% (gate 85%)`}
           </p>
         </div>
 
@@ -71,12 +83,12 @@ export function CoverageView({ modules, onFindRuleInReports }: CoverageViewProps
             {stats.totalTestsPassing} / {stats.totalTests}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Passing automated assertions
+            Sample reference suite counts
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Uncovered Invariants</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Weighted Invariant Coverage</p>
           <p
             className={`font-mono text-2xl font-semibold tabular-nums mt-1.5 ${
               stats.uncoveredInvariantsCount > 0
@@ -84,10 +96,10 @@ export function CoverageView({ modules, onFindRuleInReports }: CoverageViewProps
                 : 'text-emerald-600 dark:text-emerald-400'
             }`}
           >
-            {stats.uncoveredInvariantsCount}
+            {stats.avgInvariants.toFixed(1)}%
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Financial edge cases needing tests
+            {stats.uncoveredInvariantsCount} gap{stats.uncoveredInvariantsCount === 1 ? '' : 's'} across {stats.totalInvariantsCount} invariants
           </p>
         </div>
       </section>

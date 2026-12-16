@@ -10,10 +10,16 @@ import type {
   ScreenCategory,
   SeverityLevel,
 } from '../src/lib/types.ts';
-import { GeminiConfigError, isGeminiConfigured } from './geminiQa.ts';
+import {
+  GeminiConfigError,
+  GeminiResponseFormatError,
+  getGeminiErrorStatus,
+  isGeminiConfigured,
+} from './geminiQa.ts';
 import { summarizeSnapshotForPrompt } from './marketData.ts';
 
-const MODEL_NAME = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+const MODEL_NAME = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+const GEMINI_REQUEST_TIMEOUT_MS = 45_000;
 
 const FOCUS_PROMPTS: Record<IntelligenceFocus, string> = {
   all: 'Major US equity indices, FX volatility (EUR/USD, USD/JPY), Treasury rates, and crypto spot markets, and their immediate QA implications for brokerage, margin, and settlement screens.',
@@ -84,8 +90,8 @@ async function withTransientRetry<T>(fn: () => Promise<T>, maxRetries = 2): Prom
       return await fn();
     } catch (error) {
       lastError = error;
-      const msg = error instanceof Error ? error.message : String(error);
-      const isRetryable = msg.includes('503') || msg.includes('UNAVAILABLE');
+      const status = getGeminiErrorStatus(error);
+      const isRetryable = status === 500 || status === 502 || status === 503 || status === 504;
       if (!isRetryable || attempt === maxRetries) {
         throw error;
       }
@@ -109,6 +115,7 @@ export async function generateGeminiIntelligence(
   const ai = new GoogleGenAI({
     apiKey: process.env.GEMINI_API_KEY,
     httpOptions: {
+      timeout: GEMINI_REQUEST_TIMEOUT_MS,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -143,6 +150,7 @@ export async function generateGeminiIntelligence(
         model: MODEL_NAME,
         contents: `${promptBase}\nUse Google Search to incorporate current real-time market session context alongside the live API data.`,
         config: {
+          abortSignal: AbortSignal.timeout(GEMINI_REQUEST_TIMEOUT_MS),
           systemInstruction:
             'You are a principal financial QA intelligence analyst. Ground all commentary in the provided live market API data and Google Search results. Return concise, accurate JSON.',
           tools: [{ googleSearch: {} }],
@@ -150,15 +158,19 @@ export async function generateGeminiIntelligence(
       })
     );
   } catch (err) {
+    const status = getGeminiErrorStatus(err);
     const msg = err instanceof Error ? err.message : String(err);
-    const isSearchQuotaUnavailable =
-      msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('Search');
+    const isSearchToolUnsupportedOrQuota =
+      status === 429 ||
+      status === 400 ||
+      msg.includes('RESOURCE_EXHAUSTED') ||
+      msg.includes('googleSearch');
 
-    if (!isSearchQuotaUnavailable) {
+    if (!isSearchToolUnsupportedOrQuota) {
       throw err;
     }
 
-    // Fallback when Search Grounding quota is unavailable on this API key:
+    // Fallback when Search Grounding quota or tool access is unavailable on this API key:
     // Still use live Gemini inference strictly grounded on the real-time fetched API snapshot.
     usedGoogleSearch = false;
     response = await withTransientRetry(() =>
@@ -166,6 +178,7 @@ export async function generateGeminiIntelligence(
         model: MODEL_NAME,
         contents: promptBase,
         config: {
+          abortSignal: AbortSignal.timeout(GEMINI_REQUEST_TIMEOUT_MS),
           systemInstruction:
             'You are a principal financial QA intelligence analyst. Ground all commentary strictly in the provided live market API quotes and spreads. Return concise JSON only.',
           responseMimeType: 'application/json',
@@ -176,7 +189,7 @@ export async function generateGeminiIntelligence(
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
-    throw new Error('Gemini Intelligence returned an empty response.');
+    throw new GeminiResponseFormatError('Gemini Intelligence returned an empty response.');
   }
 
   const groundingMetadata = response.candidates?.[0]?.groundingMetadata;

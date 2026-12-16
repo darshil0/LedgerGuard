@@ -93,6 +93,13 @@ export interface QaAssertion {
   expected: string;
   actual: string;
   remediation: string;
+  source?: 'static' | 'gemini';
+}
+
+export interface RedactionSummary {
+  panCount: number;
+  ssnCount: number;
+  accountCount: number;
 }
 
 export interface QaReport {
@@ -111,7 +118,11 @@ export interface QaReport {
   summary: string;
   suitesRun: CheckSuiteId[];
   assertions: QaAssertion[];
-  source: 'sample' | 'gemini';
+  source: 'sample' | 'gemini' | 'static' | 'mixed';
+  requestId?: string;
+  inputHash?: string;
+  promptHash?: string;
+  redactionSummary?: RedactionSummary;
   liveMarketFetchedAt?: string;
   marketContextSummary?: string;
   groundingSources?: GroundingSource[];
@@ -145,6 +156,10 @@ export interface CoverageModule {
   invariantCoverage: number;
   testsPassing: number;
   testsTotal: number;
+  statementsCovered?: number;
+  statementsTotal?: number;
+  branchesCovered?: number;
+  branchesTotal?: number;
   lastRunAt: string;
   invariants: CoverageInvariant[];
 }
@@ -153,6 +168,7 @@ export interface DashboardMetrics {
   totalReports: number;
   overallPassRate: number;
   criticalFailures: number;
+  highFailures: number;
   averageBranchCoverage: number;
   meanDurationMs: number;
   totalAssertions: number;

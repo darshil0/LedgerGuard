@@ -45,11 +45,15 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
 
   const hasNegationBefore = (text: string, terms: RegExp): boolean =>
     text
-      .split(/[.!;\n]/)
+      .split(/[,.;!\n]/)
       .some((clause) => {
-        const lower = clause.toLowerCase();
-        return terms.test(lower) &&
-          /\b(no|not|never|without|lacks?|missing|omit(?:ted)?|disabled?)\b/.test(lower);
+        const lower = clause
+          .toLowerCase()
+          .replace(/\bdisabled?\s+(?:while|during|until|when|on)\b/g, '');
+        return (
+          terms.test(lower) &&
+          /\b(no|not|never|without|lacks?|missing|omit(?:ted)?|disabled?)\b/.test(lower)
+        );
       });
 
   const mentionsPositive = (text: string, terms: RegExp): boolean =>
@@ -82,6 +86,7 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
           : 'No explicit decimal/rounding library specified for monetary fields.',
       remediation:
         'Represent currency amounts in integer minor units or Decimal.js with explicit ROUND_HALF_EVEN / tick-size quantization before display.',
+      source: 'static',
     });
   }
 
@@ -90,25 +95,28 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
       req.category === 'Order Execution' ||
       req.category === 'Ledger & Settlement' ||
       req.category === 'Margin & Risk';
-    const guardrailPattern =
-      /\b(idempoten\w*|confirm\w*|two-step|modal|review\w*|disable\w*|debounced?|lock\w*)\b/i;
-    const hasIdempotencyOrConfirm =
-      mentionsPositive(specLower, guardrailPattern);
+    if (isTransactional) {
+      const guardrailPattern =
+        /\b(idempoten\w*|confirm\w*|two-step|modal|review\w*|disable\w*|debounced?|lock\w*)\b/i;
+      const hasIdempotencyOrConfirm =
+        mentionsPositive(specLower, guardrailPattern);
 
-    assertions.push({
-      id: 'static-guard-01',
-      ruleCode: 'FIN-GRD-002',
-      title: 'Double-submit protection & execution confirmation guardrail',
-      suite: 'guardrails',
-      status: !isTransactional || hasIdempotencyOrConfirm ? 'passed' : 'failed',
-      severity: isTransactional && !hasIdempotencyOrConfirm ? 'critical' : 'low',
-      expected: 'Transactional submissions require confirmation state and idempotency key or in-flight button lock.',
-      actual: hasIdempotencyOrConfirm
-        ? 'Specification includes confirmation or idempotency guardrails.'
-        : 'Transactional workflow lacks explicit idempotency key or confirmation step.',
-      remediation:
-        'Generate a per-intent UUID idempotency key, disable the submit trigger while pending, and require an explicit confirmation summary for irreversible actions.',
-    });
+      assertions.push({
+        id: 'static-guard-01',
+        ruleCode: 'FIN-GRD-002',
+        title: 'Double-submit protection & execution confirmation guardrail',
+        suite: 'guardrails',
+        status: hasIdempotencyOrConfirm ? 'passed' : 'failed',
+        severity: hasIdempotencyOrConfirm ? 'low' : 'critical',
+        expected: 'Transactional submissions require confirmation state and idempotency key or in-flight button lock.',
+        actual: hasIdempotencyOrConfirm
+          ? 'Specification includes confirmation or idempotency guardrails.'
+          : 'Transactional workflow lacks explicit idempotency key or confirmation step.',
+        remediation:
+          'Generate a per-intent UUID idempotency key, disable the submit trigger while pending, and require an explicit confirmation summary for irreversible actions.',
+        source: 'static',
+      });
+    }
   }
 
   if (req.suites.includes('compliance')) {
@@ -129,6 +137,7 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
         : 'No explicit fee, slippage, or regulatory disclosure text found in specification.',
       remediation:
         'Render an itemized fee and estimated execution cost summary adjacent to the primary action button before submission.',
+      source: 'static',
     });
   }
 
@@ -150,6 +159,7 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
         : 'Specification omits explicit tabular-nums, ARIA status, or color-blind labeling guarantees.',
       remediation:
         'Apply font-variant-numeric: tabular-nums on all numeric cells and pair red/green PnL colors with +/- prefixes or explicit status text.',
+      source: 'static',
     });
   }
 
@@ -171,6 +181,7 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
         : 'No boundary checks for zero/negative values, NaN, or stale market feeds detected.',
       remediation:
         'Validate numeric inputs > 0 against min/max lot bounds, block submission on NaN, and display an explicit stale-feed warning if quote age exceeds threshold.',
+      source: 'static',
     });
   }
 
@@ -187,6 +198,7 @@ export function computeDashboardMetrics(
   let warningAssertions = 0;
   let failedAssertions = 0;
   let criticalFailures = 0;
+  let highFailures = 0;
   let totalDuration = 0;
 
   for (const report of reports) {
@@ -197,8 +209,12 @@ export function computeDashboardMetrics(
     totalDuration += report.durationMs;
 
     for (const assertion of report.assertions) {
-      if (assertion.status === 'failed' && assertion.severity === 'critical') {
-        criticalFailures += 1;
+      if (assertion.status === 'failed') {
+        if (assertion.severity === 'critical') {
+          criticalFailures += 1;
+        } else if (assertion.severity === 'high') {
+          highFailures += 1;
+        }
       }
     }
   }
@@ -221,6 +237,7 @@ export function computeDashboardMetrics(
     totalReports,
     overallPassRate,
     criticalFailures,
+    highFailures,
     averageBranchCoverage,
     meanDurationMs,
     totalAssertions,
@@ -236,7 +253,11 @@ export function filterReports(
   statusFilter: 'all' | CheckStatus,
   categoryFilter: 'all' | ScreenCategory
 ): QaReport[] {
-  const normalizedQuery = query.trim().toLowerCase();
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
 
   return reports.filter((report) => {
     if (statusFilter !== 'all' && report.status !== statusFilter) {
@@ -245,40 +266,49 @@ export function filterReports(
     if (categoryFilter !== 'all' && report.category !== categoryFilter) {
       return false;
     }
-    if (!normalizedQuery) {
+    if (tokens.length === 0) {
       return true;
     }
 
     const haystack = [
       report.screenName,
       report.category,
+      report.environment,
       report.summary,
       report.targetRoute ?? '',
-      ...report.assertions.map((a) => `${a.ruleCode} ${a.title}`),
+      ...report.assertions.map(
+        (a) => `${a.ruleCode} ${a.title} ${a.expected} ${a.actual} ${a.remediation}`
+      ),
     ]
       .join(' ')
       .toLowerCase();
 
-    return haystack.includes(normalizedQuery);
+    return tokens.every((token) => haystack.includes(token));
   });
 }
 
 export function calculateCoverageStats(modules: CoverageModule[]): {
   avgStatements: number;
   avgBranches: number;
+  avgStatementsRaw: number | null;
+  avgBranchesRaw: number | null;
   avgInvariants: number;
   totalTestsPassing: number;
   totalTests: number;
   uncoveredInvariantsCount: number;
+  totalInvariantsCount: number;
 } {
   if (modules.length === 0) {
     return {
       avgStatements: 0,
       avgBranches: 0,
+      avgStatementsRaw: null,
+      avgBranchesRaw: null,
       avgInvariants: 0,
       totalTestsPassing: 0,
       totalTests: 0,
       uncoveredInvariantsCount: 0,
+      totalInvariantsCount: 0,
     };
   }
 
@@ -287,23 +317,53 @@ export function calculateCoverageStats(modules: CoverageModule[]): {
     Math.round((modules.reduce((s, m) => s + m.statementCoverage, 0) / count) * 10) / 10;
   const avgBranches =
     Math.round((modules.reduce((s, m) => s + m.branchCoverage, 0) / count) * 10) / 10;
-  const avgInvariants =
-    Math.round((modules.reduce((s, m) => s + m.invariantCoverage, 0) / count) * 10) / 10;
+
+  const hasRawStatements = modules.every(
+    (m) => typeof m.statementsCovered === 'number' && typeof m.statementsTotal === 'number' && m.statementsTotal > 0
+  );
+  const hasRawBranches = modules.every(
+    (m) => typeof m.branchesCovered === 'number' && typeof m.branchesTotal === 'number' && m.branchesTotal > 0
+  );
+
+  const avgStatementsRaw = hasRawStatements
+    ? Math.round(
+        (modules.reduce((s, m) => s + (m.statementsCovered ?? 0), 0) /
+          modules.reduce((s, m) => s + (m.statementsTotal ?? 0), 0)) *
+          1000
+      ) / 10
+    : null;
+
+  const avgBranchesRaw = hasRawBranches
+    ? Math.round(
+        (modules.reduce((s, m) => s + (m.branchesCovered ?? 0), 0) /
+          modules.reduce((s, m) => s + (m.branchesTotal ?? 0), 0)) *
+          1000
+      ) / 10
+    : null;
 
   const totalTestsPassing = modules.reduce((s, m) => s + m.testsPassing, 0);
   const totalTests = modules.reduce((s, m) => s + m.testsTotal, 0);
-  const uncoveredInvariantsCount = modules.reduce(
-    (s, m) => s + m.invariants.filter((inv) => !inv.covered).length,
+  const totalInvariantsCount = modules.reduce((s, m) => s + m.invariants.length, 0);
+  const coveredInvariantsCount = modules.reduce(
+    (s, m) => s + m.invariants.filter((inv) => inv.covered).length,
     0
   );
+  const uncoveredInvariantsCount = totalInvariantsCount - coveredInvariantsCount;
+  const avgInvariants =
+    totalInvariantsCount > 0
+      ? Math.round((coveredInvariantsCount / totalInvariantsCount) * 1000) / 10
+      : 0;
 
   return {
     avgStatements,
     avgBranches,
+    avgStatementsRaw,
+    avgBranchesRaw,
     avgInvariants,
     totalTestsPassing,
     totalTests,
     uncoveredInvariantsCount,
+    totalInvariantsCount,
   };
 }
 

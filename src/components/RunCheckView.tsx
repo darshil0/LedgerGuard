@@ -61,6 +61,7 @@ export function RunCheckView({
     'image/png' | 'image/jpeg' | 'image/webp' | undefined
   >(undefined);
   const [screenshotName, setScreenshotName] = useState<string | null>(null);
+  const [screenshotRedactionConfirmed, setScreenshotRedactionConfirmed] = useState(false);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -126,6 +127,14 @@ export function RunCheckView({
     setScreenshotBase64(undefined);
     setScreenshotMimeType(undefined);
     setScreenshotName(null);
+    setScreenshotRedactionConfirmed(false);
+    setFieldErrors((prev) => {
+      if (!prev.screenshotRedaction && !prev.screenshotBase64) return prev;
+      const next = { ...prev };
+      delete next.screenshotRedaction;
+      delete next.screenshotBase64;
+      return next;
+    });
   }
 
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
@@ -160,10 +169,12 @@ export function RunCheckView({
       setScreenshotBase64(rawBase64);
       setScreenshotMimeType(file.type as 'image/png' | 'image/jpeg' | 'image/webp');
       setScreenshotName(file.name);
+      setScreenshotRedactionConfirmed(false);
       setFieldErrors((prev) => {
         const next = { ...prev };
         delete next.screenshotBase64;
         delete next.screenshotMimeType;
+        delete next.screenshotRedaction;
         return next;
       });
     };
@@ -191,6 +202,15 @@ export function RunCheckView({
       screenshotBase64,
       screenshotMimeType,
     };
+
+    if (screenshotBase64 && !screenshotRedactionConfirmed) {
+      setFieldErrors({
+        screenshotRedaction:
+          'Confirm that the attached screenshot has sensitive card, SSN, and account details masked before submitting.',
+      });
+      setSubmitError('Confirm screenshot privacy redaction before submitting.');
+      return;
+    }
 
     const validation = validateQaRequest(payload);
     if (!validation.success) {
@@ -480,6 +500,9 @@ export function RunCheckView({
                 {fieldErrors.specification}
               </p>
             )}
+            <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Card numbers (PAN), SSNs, and labeled account or routing numbers are automatically redacted before model submission.
+            </p>
           </div>
 
           {/* Optional Screenshot Upload */}
@@ -500,30 +523,60 @@ export function RunCheckView({
                 />
               </label>
             ) : (
-              <div className="flex items-center justify-between gap-4 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
-                <div className="flex items-center gap-3 min-w-0">
-                  <img
-                    src={screenshotPreviewUrl}
-                    alt="Uploaded UI screenshot preview"
-                    className="w-16 h-12 object-cover rounded border border-slate-200 dark:border-slate-700 shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
-                      {screenshotName}
-                    </p>
-                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                      {screenshotMimeType}
-                    </p>
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-4 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={screenshotPreviewUrl}
+                      alt="Uploaded UI screenshot preview"
+                      className="w-16 h-12 object-cover rounded border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                        {screenshotName}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        {screenshotMimeType}
+                      </p>
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={clearScreenshot}
+                    aria-label="Remove uploaded screenshot"
+                    className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-slate-500 hover:text-rose-500 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={clearScreenshot}
-                  aria-label="Remove uploaded screenshot"
-                  className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-slate-500 hover:text-rose-500 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="w-4 h-4" aria-hidden="true" />
-                </button>
+
+                <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={screenshotRedactionConfirmed}
+                    onChange={(e) => {
+                      setScreenshotRedactionConfirmed(e.target.checked);
+                      if (e.target.checked) {
+                        setFieldErrors((prev) => {
+                          if (!prev.screenshotRedaction) return prev;
+                          const next = { ...prev };
+                          delete next.screenshotRedaction;
+                          return next;
+                        });
+                      }
+                    }}
+                    className="mt-0.5 rounded border-slate-300 dark:border-slate-700 accent-blue-600 focus:ring-blue-500"
+                  />
+                  <span>
+                    I confirm this screenshot contains no unredacted payment card numbers, SSNs, or private customer account details.
+                  </span>
+                </label>
+
+                {fieldErrors.screenshotRedaction && (
+                  <p className="text-xs text-rose-600 dark:text-rose-400">
+                    {fieldErrors.screenshotRedaction}
+                  </p>
+                )}
               </div>
             )}
 

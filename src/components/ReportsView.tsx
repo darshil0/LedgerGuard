@@ -19,6 +19,7 @@ import {
   buildExportFilename,
   formatReportAsCsv,
   formatReportAsJson,
+  UTF8_BOM,
 } from '../lib/reportExport.ts';
 import type {
   CheckStatus,
@@ -114,7 +115,8 @@ export function ReportsView({
       format === 'json' ? 'application/json;charset=utf-8' : 'text/csv;charset=utf-8';
     const filename = buildExportFilename(report.screenName, format);
 
-    const blob = new Blob([content], { type: mimeType });
+    const blobParts = format === 'csv' ? [UTF8_BOM, content] : [content];
+    const blob = new Blob(blobParts, { type: mimeType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -420,6 +422,16 @@ export function ReportsView({
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0">
+                    {assertion.source && (
+                      <>
+                        <span className="font-mono text-[11px] uppercase text-slate-500 dark:text-slate-400">
+                          {assertion.source}
+                        </span>
+                        <span className="text-xs text-slate-400" aria-hidden="true">
+                          ·
+                        </span>
+                      </>
+                    )}
                     <span className="text-xs text-slate-500 dark:text-slate-400">
                       {SUITE_DISPLAY_NAMES[assertion.suite]}
                     </span>
@@ -610,7 +622,7 @@ export function ReportsView({
                         <span>Export CSV</span>
                       </button>
 
-                      {activeReport.source === 'gemini' && (
+                      {activeReport.source !== 'sample' && (
                         <button
                           type="button"
                           onClick={() => onDeleteCustomReport(activeReport.id)}
@@ -637,6 +649,34 @@ export function ReportsView({
                 <p className="mt-4 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                   {activeReport.summary}
                 </p>
+
+                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  <span>
+                    Source:{' '}
+                    {activeReport.source === 'mixed'
+                      ? 'Static + Gemini'
+                      : activeReport.source === 'sample'
+                        ? 'Sample Baseline'
+                        : activeReport.source === 'static'
+                          ? 'Static Rules'
+                          : 'Gemini'}
+                  </span>
+                  {activeReport.requestId && <span>Req: {activeReport.requestId.slice(0, 8)}</span>}
+                  {activeReport.inputHash && <span>Input SHA: {activeReport.inputHash}</span>}
+                  {activeReport.redactionSummary &&
+                    activeReport.redactionSummary.panCount +
+                      activeReport.redactionSummary.ssnCount +
+                      activeReport.redactionSummary.accountCount >
+                      0 && (
+                      <span className="text-amber-700 dark:text-amber-400">
+                        Redacted{' '}
+                        {activeReport.redactionSummary.panCount +
+                          activeReport.redactionSummary.ssnCount +
+                          activeReport.redactionSummary.accountCount}{' '}
+                        sensitive token(s)
+                      </span>
+                    )}
+                </div>
 
                 {(activeReport.marketContextSummary ||
                   (activeReport.groundingSources &&
@@ -739,6 +779,16 @@ export function ReportsView({
                         </div>
 
                         <div className="flex items-center gap-3 shrink-0">
+                          {assertion.source && (
+                            <>
+                              <span className="font-mono text-[11px] uppercase text-slate-500 dark:text-slate-400">
+                                {assertion.source}
+                              </span>
+                              <span className="text-xs text-slate-400" aria-hidden="true">
+                                ·
+                              </span>
+                            </>
+                          )}
                           <span className="text-xs text-slate-500 dark:text-slate-400">
                             {SUITE_DISPLAY_NAMES[assertion.suite]}
                           </span>

@@ -1,5 +1,9 @@
 import type { Response } from 'express';
-import { GeminiConfigError } from './geminiQa.ts';
+import {
+  GeminiConfigError,
+  GeminiResponseFormatError,
+  getGeminiErrorStatus,
+} from './geminiQa.ts';
 import { sanitizeErrorForLog } from './logging.ts';
 
 export function sendGeminiErrorResponse(
@@ -15,10 +19,29 @@ export function sendGeminiErrorResponse(
     return;
   }
 
+  if (error instanceof GeminiResponseFormatError) {
+    console.error(`[${context} ResponseFormat]`, sanitizeErrorForLog(error.message));
+    res.status(502).json({
+      error: 'Gemini returned an incomplete response. Please retry.',
+    });
+    return;
+  }
+
   const rawMessage = error instanceof Error ? error.message : String(error);
+  const status = getGeminiErrorStatus(error);
   console.error(`[${context} Error]`, sanitizeErrorForLog(rawMessage));
 
-  if (rawMessage.includes('429') || rawMessage.includes('RESOURCE_EXHAUSTED')) {
+  if (
+    error instanceof Error &&
+    (error.name === 'AbortError' || error.name === 'TimeoutError')
+  ) {
+    res.status(504).json({
+      error: 'Gemini verification request timed out. Please retry.',
+    });
+    return;
+  }
+
+  if (status === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
     res.status(429).json({
       error: 'Gemini API rate limit reached. Wait a moment and retry.',
     });
@@ -26,10 +49,10 @@ export function sendGeminiErrorResponse(
   }
 
   if (
+    status === 401 ||
+    status === 403 ||
     rawMessage.includes('API_KEY_INVALID') ||
-    rawMessage.includes('PERMISSION_DENIED') ||
-    rawMessage.includes('401') ||
-    rawMessage.includes('403')
+    rawMessage.includes('PERMISSION_DENIED')
   ) {
     res.status(503).json({
       error: 'Gemini API credentials could not be verified on the server.',
@@ -37,9 +60,16 @@ export function sendGeminiErrorResponse(
     return;
   }
 
-  if (rawMessage.includes('malformed JSON') || rawMessage.includes('empty response')) {
-    res.status(502).json({
-      error: 'Gemini returned an incomplete response. Please retry.',
+  if (status === 400) {
+    res.status(400).json({
+      error: 'The verification request could not be processed by Gemini.',
+    });
+    return;
+  }
+
+  if (status === 404) {
+    res.status(503).json({
+      error: 'Configured Gemini model is unavailable. Check server configuration.',
     });
     return;
   }

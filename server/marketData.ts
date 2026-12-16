@@ -1,4 +1,4 @@
-import { computeSpreadBps } from '../src/lib/marketUtils.ts';
+import { computeSpreadBps, roundHalfEven } from '../src/lib/marketUtils.ts';
 import type {
   CrossVenueSpread,
   LiveMarketSnapshot,
@@ -8,8 +8,14 @@ import type {
 
 const CACHE_TTL_MS = 15_000;
 const MIN_FORCE_REFRESH_INTERVAL_MS = 5_000;
+const MAX_COINGECKO_SPREAD_AGE_MS = 300_000;
 let cachedSnapshot: { data: LiveMarketSnapshot; fetchedAtMs: number; expiresAt: number } | null = null;
 let inFlightSnapshotPromise: Promise<LiveMarketSnapshot> | null = null;
+
+export function resetMarketSnapshotCache(): void {
+  cachedSnapshot = null;
+  inFlightSnapshotPromise = null;
+}
 
 function sanitizeDateLabel(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
@@ -96,7 +102,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
   const quotes: MarketQuote[] = [];
   const sources: MarketFeedSourceStatus[] = [];
   const coinbasePrices: Record<string, number> = {};
-  const coingeckoPrices: Record<string, number> = {};
+  const coingeckoPrices: Record<string, { price: number; updatedAtMs: number }> = {};
 
   const [cbBtc, cbEth, cbSol, cgRes, fxRes, trRes] = await Promise.allSettled([
     fetchJsonWithTimeout<CoinbaseSpotResponse>('https://api.coinbase.com/v2/prices/BTC-USD/spot'),
@@ -109,7 +115,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       'https://api.frankfurter.dev/v1/latest?base=USD&symbols=EUR,GBP,JPY,CHF'
     ),
     fetchJsonWithTimeout<TreasuryResponse>(
-      'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?sort=-record_date&page[size]=5'
+      'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?sort=-record_date&page[size]=25'
     ),
   ]);
 
@@ -168,10 +174,12 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       const row = cgData[entry.id];
       if (row && typeof row.usd === 'number' && row.usd > 0) {
         cgCount += 1;
-        coingeckoPrices[entry.symbol] = row.usd;
-        const ts = row.last_updated_at
-          ? new Date(row.last_updated_at * 1000).toISOString()
-          : fetchedAt;
+        const updatedAtMs =
+          typeof row.last_updated_at === 'number' && row.last_updated_at > 0
+            ? row.last_updated_at * 1000
+            : now;
+        coingeckoPrices[entry.symbol] = { price: row.usd, updatedAtMs };
+        const ts = new Date(updatedAtMs).toISOString();
         quotes.push({
           id: `cg-${entry.id}`,
           symbol: `${entry.symbol} (Ref)`,
@@ -180,7 +188,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
           decimals: entry.decimals,
           unitPrefix: '$',
           change24hPct:
-            typeof row.usd_24h_change === 'number' ? Math.round(row.usd_24h_change * 100) / 100 : null,
+            typeof row.usd_24h_change === 'number' ? roundHalfEven(row.usd_24h_change, 2) : null,
           sourceName: 'CoinGecko API',
           sourceUrl: 'https://www.coingecko.com/',
           asOf: ts,
@@ -204,7 +212,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     });
   }
 
-  // 3. Frankfurter / European Central Bank FX Reference Rates
+  // 3. Frankfurter / European Central Bank Daily FX Reference Rates
   if (fxRes.status === 'fulfilled' && fxRes.value.data.rates) {
     const rates = fxRes.value.data.rates;
     const fxDate = sanitizeDateLabel(fxRes.value.data.date, fetchedAt);
@@ -216,9 +224,9 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         id: 'ecb-eur-usd',
         symbol: 'EUR/USD',
         assetClass: 'FX',
-        price: Math.round((1 / rates.EUR) * 10000) / 10000,
+        price: roundHalfEven(1 / rates.EUR, 4),
         decimals: 4,
-        sourceName: 'ECB (Frankfurter)',
+        sourceName: 'ECB Daily Reference (Frankfurter)',
         sourceUrl: 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html',
         asOf: fxDate,
       });
@@ -229,9 +237,9 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         id: 'ecb-gbp-usd',
         symbol: 'GBP/USD',
         assetClass: 'FX',
-        price: Math.round((1 / rates.GBP) * 10000) / 10000,
+        price: roundHalfEven(1 / rates.GBP, 4),
         decimals: 4,
-        sourceName: 'ECB (Frankfurter)',
+        sourceName: 'ECB Daily Reference (Frankfurter)',
         sourceUrl: 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html',
         asOf: fxDate,
       });
@@ -242,9 +250,9 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         id: 'ecb-usd-jpy',
         symbol: 'USD/JPY',
         assetClass: 'FX',
-        price: Math.round(rates.JPY * 100) / 100,
+        price: roundHalfEven(rates.JPY, 2),
         decimals: 2,
-        sourceName: 'ECB (Frankfurter)',
+        sourceName: 'ECB Daily Reference (Frankfurter)',
         sourceUrl: 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html',
         asOf: fxDate,
       });
@@ -255,9 +263,9 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         id: 'ecb-usd-chf',
         symbol: 'USD/CHF',
         assetClass: 'FX',
-        price: Math.round(rates.CHF * 10000) / 10000,
+        price: roundHalfEven(rates.CHF, 4),
         decimals: 4,
-        sourceName: 'ECB (Frankfurter)',
+        sourceName: 'ECB Daily Reference (Frankfurter)',
         sourceUrl: 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html',
         asOf: fxDate,
       });
@@ -265,30 +273,35 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
 
     sources.push({
       id: 'ecb-fx',
-      name: 'ECB FX Reference (Frankfurter)',
+      name: 'ECB Daily FX Reference',
       status: fxCount > 0 ? 'live' : 'unavailable',
       latencyMs: fxRes.value.latencyMs,
     });
   } else {
     sources.push({
       id: 'ecb-fx',
-      name: 'ECB FX Reference (Frankfurter)',
+      name: 'ECB Daily FX Reference',
       status: 'unavailable',
       latencyMs: 0,
       error: fxRes.status === 'rejected' && fxRes.reason instanceof Error ? fxRes.reason.message : 'Request failed',
     });
   }
 
-  // 4. U.S. Department of the Treasury Fiscal Data
+  // 4. U.S. Department of the Treasury Fiscal Data (Monthly Avg. Interest Rates on Outstanding Debt)
   if (trRes.status === 'fulfilled' && Array.isArray(trRes.value.data.data)) {
     const rows = trRes.value.data.data;
-    const wanted = ['Treasury Bills', 'Treasury Notes', 'Treasury Bonds'];
+    const wanted = new Set(['Treasury Bills', 'Treasury Notes', 'Treasury Bonds']);
+    const seenSecurities = new Set<string>();
     let trCount = 0;
 
     for (const row of rows) {
       const desc = row.security_desc ?? '';
+      if (!wanted.has(desc) || seenSecurities.has(desc)) {
+        continue;
+      }
       const rate = Number(row.avg_interest_rate_amt);
-      if (wanted.includes(desc) && Number.isFinite(rate)) {
+      if (Number.isFinite(rate)) {
+        seenSecurities.add(desc);
         trCount += 1;
         quotes.push({
           id: `ust-${desc.toLowerCase().replace(/\s+/g, '-')}`,
@@ -297,7 +310,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
           price: rate,
           decimals: 3,
           unitSuffix: '%',
-          sourceName: 'U.S. Treasury Fiscal Data',
+          sourceName: 'U.S. Treasury Avg. Rate',
           sourceUrl: 'https://fiscaldata.treasury.gov/datasets/average-interest-rates-treasury-securities/',
           asOf: sanitizeDateLabel(row.record_date, fetchedAt),
         });
@@ -306,34 +319,38 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
 
     sources.push({
       id: 'us-treasury',
-      name: 'U.S. Treasury Fiscal Data',
+      name: 'U.S. Treasury Avg. Debt Rates',
       status: trCount > 0 ? 'live' : 'unavailable',
       latencyMs: trRes.value.latencyMs,
     });
   } else {
     sources.push({
       id: 'us-treasury',
-      name: 'U.S. Treasury Fiscal Data',
+      name: 'U.S. Treasury Avg. Debt Rates',
       status: 'unavailable',
       latencyMs: 0,
       error: trRes.status === 'rejected' && trRes.reason instanceof Error ? trRes.reason.message : 'Request failed',
     });
   }
 
-  // Cross-venue spreads (Coinbase vs CoinGecko)
+  if (quotes.length === 0) {
+    throw new Error('All upstream market data feeds are currently unavailable.');
+  }
+
+  // Cross-venue spreads (Coinbase vs CoinGecko) — only compare fresh quotes within MAX_COINGECKO_SPREAD_AGE_MS
   const spreads: CrossVenueSpread[] = [];
   for (const symbol of ['BTC-USD', 'ETH-USD', 'SOL-USD']) {
     const cb = coinbasePrices[symbol];
     const cg = coingeckoPrices[symbol];
-    if (cb && cg) {
-      const bps = computeSpreadBps(cb, cg);
+    if (cb && cg && Math.abs(now - cg.updatedAtMs) <= MAX_COINGECKO_SPREAD_AGE_MS) {
+      const bps = computeSpreadBps(cb, cg.price);
       if (bps !== null) {
         spreads.push({
           symbol,
           primarySource: 'Coinbase',
           primaryPrice: cb,
           secondarySource: 'CoinGecko',
-          secondaryPrice: cg,
+          secondaryPrice: cg.price,
           spreadBps: bps,
         });
       }

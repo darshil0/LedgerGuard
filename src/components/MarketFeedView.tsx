@@ -154,10 +154,10 @@ export function MarketFeedView({
       targetRoute: '/trade/live-execution-ticket',
       suites: ['precision', 'guardrails', 'edge-cases'],
       specification: [
-        `Verify order entry, tick rounding, slippage guardrails, and notional calculation against live market conditions captured at ${snapshot?.fetchedAt ?? new Date().toISOString()}.`,
-        quoteText ? `Live Reference Quotes: ${quoteText}.` : '',
-        spreadText ? `Cross-Venue Divergence: ${spreadText}.` : '',
-        'Assertions required: (1) Enforce strict decimal tick sizing per instrument, (2) Reject stale quotes older than 15s during market volatility, (3) Display explicit spread/slippage warning before confirmation when cross-venue spread widens.',
+        `Screen under audit: Live Market Execution & Margin Ticket captured at ${snapshot?.fetchedAt ?? new Date().toISOString()}.`,
+        quoteText ? `Attached Market Reference Snapshot: ${quoteText}.` : '',
+        spreadText ? `Measured Cross-Venue Divergence: ${spreadText}.` : '',
+        'Audit objectives: inspect ticket price quantization, quote-age handling during volatility spikes, and order execution confirmation behavior.',
       ]
         .filter(Boolean)
         .join('\n\n'),
@@ -292,10 +292,10 @@ export function MarketFeedView({
                 id="live-quotes-heading"
                 className="text-sm font-semibold text-slate-900 dark:text-white"
               >
-                Verified Market Reference Quotes
+                Market Reference Quotes
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Direct feeds from Coinbase, CoinGecko, European Central Bank, and U.S. Treasury
+                Live crypto spot (Coinbase &amp; CoinGecko), daily ECB FX reference rates, and U.S. Treasury monthly average debt interest rates
               </p>
             </div>
             {snapshot && (
@@ -321,7 +321,7 @@ export function MarketFeedView({
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     <th className="py-2.5 px-4">Instrument</th>
                     <th className="py-2.5 px-4">Class</th>
-                    <th className="py-2.5 px-4 text-right">Live Price / Rate</th>
+                    <th className="py-2.5 px-4 text-right">Price / Ref Rate</th>
                     <th className="py-2.5 px-4 text-right">24h Change</th>
                     <th className="py-2.5 px-4">Source</th>
                     <th className="py-2.5 px-4 text-right">As Of</th>

@@ -146,7 +146,7 @@ export function LandingPage({
                 {reports.length}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Pre-loaded financial screen audits
+                Financial screen audits in workspace
               </p>
             </div>
             <div>

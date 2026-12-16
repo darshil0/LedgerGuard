@@ -44,15 +44,23 @@ export function OverviewView({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | CheckStatus>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ScreenCategory>('all');
+  const [includeSampleBaseline, setIncludeSampleBaseline] = useState(false);
+
+  const userReports = useMemo(
+    () => reports.filter((r) => r.source !== 'sample'),
+    [reports]
+  );
+  const sampleCount = reports.length - userReports.length;
+  const scopedReports = includeSampleBaseline ? reports : userReports;
 
   const metrics = useMemo(
-    () => computeDashboardMetrics(reports, coverageModules),
-    [reports, coverageModules]
+    () => computeDashboardMetrics(scopedReports, coverageModules),
+    [scopedReports, coverageModules]
   );
 
   const filteredReports = useMemo(
-    () => filterReports(reports, searchQuery, statusFilter, categoryFilter),
-    [reports, searchQuery, statusFilter, categoryFilter]
+    () => filterReports(scopedReports, searchQuery, statusFilter, categoryFilter),
+    [scopedReports, searchQuery, statusFilter, categoryFilter]
   );
 
   const pulseQuotes = useMemo(() => {
@@ -158,64 +166,107 @@ export function OverviewView({
         )}
       </section>
 
+      {/* Live vs Sample Scope Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] px-4 py-3 text-xs">
+        <div className="text-slate-600 dark:text-slate-300">
+          {includeSampleBaseline ? (
+            <span>
+              Showing <strong className="text-slate-900 dark:text-white">{userReports.length} live</strong>{' '}
+              + <strong className="text-slate-900 dark:text-white">{sampleCount} illustrative sample</strong> audits
+            </span>
+          ) : (
+            <span>
+              Live metrics reflect <strong className="text-slate-900 dark:text-white">{userReports.length}</strong>{' '}
+              {userReports.length === 1 ? 'audit' : 'audits'} run in this workspace
+              {userReports.length === 0 ? ' (sample baseline excluded)' : ''}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2.5">
+          {sampleCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setIncludeSampleBaseline((prev) => !prev)}
+              aria-pressed={includeSampleBaseline}
+              className={`min-h-8 px-3 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                includeSampleBaseline
+                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              {includeSampleBaseline ? 'Hide Sample Baseline' : `Include ${sampleCount} Sample Audits`}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onStartNewCheck}
+            className="min-h-8 px-3 py-1 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-500 cursor-pointer whitespace-nowrap"
+          >
+            Run New Check
+          </button>
+        </div>
+      </div>
+
       {/* KPI Strip */}
       <section aria-label="QA summary metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">Assertion Pass Rate</p>
           <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {metrics.overallPassRate.toFixed(1)}%
+            {metrics.totalAssertions > 0 ? `${metrics.overallPassRate.toFixed(1)}%` : 'N/A'}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            {metrics.passedAssertions} of {metrics.totalAssertions} assertions passing
+            {metrics.totalAssertions > 0
+              ? `${metrics.passedAssertions} of ${metrics.totalAssertions} assertions passing`
+              : 'Run an audit or toggle sample baseline'}
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Critical Blockers</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Critical &amp; High Blockers</p>
           <p
             className={`font-mono text-2xl font-semibold tabular-nums mt-1.5 ${
-              metrics.criticalFailures > 0
+              metrics.criticalFailures + metrics.highFailures > 0
                 ? 'text-rose-600 dark:text-rose-400'
                 : 'text-emerald-600 dark:text-emerald-400'
             }`}
           >
-            {metrics.criticalFailures}
+            {metrics.criticalFailures + metrics.highFailures}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            {metrics.failedAssertions} total failed · {metrics.warningAssertions} warnings
+            {metrics.criticalFailures} critical · {metrics.highFailures} high · {metrics.warningAssertions} warnings
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Mean Branch Coverage</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Reference Branch Coverage</p>
           <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
             {metrics.averageBranchCoverage.toFixed(1)}%
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            Across {coverageModules.length} financial logic modules
+            Illustrative baseline ({coverageModules.length} modules)
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">Mean Audit Latency</p>
           <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {(metrics.meanDurationMs / 1000).toFixed(2)}s
+            {metrics.totalReports > 0 ? `${(metrics.meanDurationMs / 1000).toFixed(2)}s` : 'N/A'}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            {metrics.totalReports} audited financial screens
+            {metrics.totalReports} {includeSampleBaseline ? 'scoped' : 'live'} audited screens
           </p>
         </div>
       </section>
 
       {/* Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <PassFailBreakdownChart reports={reports} onSelectReport={onInspectReport} />
+        <PassFailBreakdownChart reports={scopedReports} onSelectReport={onInspectReport} />
         <CoverageModuleChart modules={coverageModules} />
       </div>
 
       {/* Interactive Recharts Severity Breakdown */}
       <SeverityBreakdownChart
-        reports={reports}
+        reports={scopedReports}
         isDark={isDark}
         onInspectReport={onInspectReport}
       />

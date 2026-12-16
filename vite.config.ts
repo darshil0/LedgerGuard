@@ -43,6 +43,7 @@ export default defineConfig(() => {
             groups: [
               { name: 'vendor-react', test: /node_modules[\\/](react|react-dom)[\\/]/ },
               { name: 'vendor-ui', test: /node_modules[\\/](lucide-react|motion)[\\/]/ },
+              { name: 'vendor-charts', test: /node_modules[\\/](recharts|d3-.*)[\\/]/ },
             ],
           },
         },

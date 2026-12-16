@@ -13,11 +13,14 @@ import {
   hasActiveReportFilters,
   runStaticFinancialChecks,
 } from './qaEngine.ts';
+import { computeSpreadBps, formatQuoteValue, roundHalfEven } from './marketUtils.ts';
+import { passesLuhnCheck, redactSensitiveText } from './privacy.ts';
 import { SAMPLE_COVERAGE_MODULES, SAMPLE_REPORTS } from './sampleData.ts';
 import {
   hasValidImageMagicBytes,
   intelligenceRequestSchema,
   isValidTargetRoute,
+  sanitizeText,
   validateQaRequest,
 } from './validation.ts';
 import type { QaAssertion } from './types.ts';
@@ -97,23 +100,24 @@ test('runStaticFinancialChecks flags unsafe float arithmetic and missing guardra
   const guardCheck = assertions.find((a) => a.ruleCode === 'FIN-GRD-002');
   assert.equal(precisionCheck?.status, 'failed');
   assert.equal(guardCheck?.status, 'failed');
+  assert.equal(precisionCheck?.source, 'static');
 });
 
-test('runStaticFinancialChecks passes when safe financial patterns are documented', () => {
+test('runStaticFinancialChecks passes when safe financial patterns and word variants are documented', () => {
   const assertions = runStaticFinancialChecks({
     screenName: 'Treasury Wire Transfer',
     category: 'Ledger & Settlement',
     environment: 'Production',
     specification:
-      'Uses BigInt minorUnits for currency math, UUID idempotency key with confirmation modal, explicit fee disclosure, tabular-nums with aria-label status, and min/max balance checks.',
+      'Uses BigInt minorUnits for currency math, idempotency key with confirmation dialog disabled while pending, itemized fees, tabular-nums labels, and min/max limits.',
     suites: ['precision', 'guardrails', 'compliance', 'accessibility', 'edge-cases'],
   });
 
   assert.equal(assertions.length, 5);
-  assert.ok(assertions.every((a) => a.status === 'passed'));
+  assert.ok(assertions.every((a) => a.status === 'passed' && a.source === 'static'));
 });
 
-test('runStaticFinancialChecks ignores negated and variant keyword claims', () => {
+test('runStaticFinancialChecks ignores negated claims and omits transactional guardrail on KYC screens', () => {
   const assertions = runStaticFinancialChecks({
     screenName: 'Order Execution',
     category: 'Order Execution',
@@ -127,6 +131,15 @@ test('runStaticFinancialChecks ignores negated and variant keyword claims', () =
   assert.equal(assertions.find((a) => a.ruleCode === 'FIN-GRD-002')?.status, 'failed');
   assert.equal(assertions.find((a) => a.ruleCode === 'FIN-CMP-003')?.status, 'warning');
   assert.equal(assertions.find((a) => a.ruleCode === 'FIN-EDGE-005')?.status, 'warning');
+
+  const kycAssertions = runStaticFinancialChecks({
+    screenName: 'Options Suitability Form',
+    category: 'KYC & Compliance',
+    environment: 'Staging',
+    specification: 'Displays risk disclosure terms, WCAG contrast labels, and min equity checks.',
+    suites: ['guardrails', 'compliance', 'accessibility', 'edge-cases'],
+  });
+  assert.equal(kycAssertions.find((a) => a.ruleCode === 'FIN-GRD-002'), undefined);
 });
 
 test('computeReportStatus derives overall status accurately', () => {
@@ -151,10 +164,11 @@ test('computeReportStatus derives overall status accurately', () => {
   );
 });
 
-test('computeDashboardMetrics and filterReports operate deterministically on sample data', () => {
+test('computeDashboardMetrics, filterReports, and calculateCoverageStats operate deterministically', () => {
   const metrics = computeDashboardMetrics(SAMPLE_REPORTS, SAMPLE_COVERAGE_MODULES);
   assert.equal(metrics.totalReports, 4);
   assert.equal(metrics.criticalFailures, 2);
+  assert.equal(metrics.highFailures, 1);
   assert.ok(metrics.overallPassRate > 0 && metrics.overallPassRate <= 100);
 
   const failedOnly = filterReports(SAMPLE_REPORTS, '', 'failed', 'all');
@@ -165,10 +179,19 @@ test('computeDashboardMetrics and filterReports operate deterministically on sam
   assert.equal(queryMatch.length, 1);
   assert.equal(queryMatch[0].id, 'rpt-ach-ledger-03');
 
+  // Tokenized multi-word search parity with filterReportsWithAssertions
+  const tokenMatch = filterReports(SAMPLE_REPORTS, 'FIN-PREC-101 JPY', 'all', 'all');
+  assert.equal(tokenMatch.length, 1);
+  assert.equal(tokenMatch[0].id, 'rpt-fx-margin-02');
+
   const covStats = calculateCoverageStats(SAMPLE_COVERAGE_MODULES);
   assert.equal(covStats.totalTests, 123);
   assert.equal(covStats.totalTestsPassing, 119);
   assert.equal(covStats.uncoveredInvariantsCount, 3);
+  assert.equal(covStats.totalInvariantsCount, 15);
+  assert.equal(covStats.avgInvariants, 80);
+  assert.equal(covStats.avgStatementsRaw, null);
+  assert.equal(covStats.avgBranchesRaw, null);
 });
 
 test('classifyAssertionSeverityTier maps non-passing assertions into Critical, Warning, and Info', () => {
@@ -220,7 +243,6 @@ test('computeSeverityBreakdown aggregates sample reports accurately across Criti
 test('filterReportsWithAssertions searches by rule code, screen name, severity, status, and suite', () => {
   assert.equal(hasActiveReportFilters(DEFAULT_REPORT_FILTER_CRITERIA), false);
 
-  // Rule code search narrows both reports and matching assertions
   const byRuleCode = filterReportsWithAssertions(SAMPLE_REPORTS, {
     ...DEFAULT_REPORT_FILTER_CRITERIA,
     query: 'FIN-PREC-101',
@@ -231,7 +253,6 @@ test('filterReportsWithAssertions searches by rule code, screen name, severity, 
   assert.equal(byRuleCode[0].assertions[0].ruleCode, 'FIN-PREC-101');
   assert.equal(byRuleCode[0].matchedByReportMetadataOnly, false);
 
-  // Screen name search preserves screen assertions while applying structured filters
   const byScreenName = filterReportsWithAssertions(SAMPLE_REPORTS, {
     ...DEFAULT_REPORT_FILTER_CRITERIA,
     query: 'Equities Limit',
@@ -249,7 +270,6 @@ test('filterReportsWithAssertions searches by rule code, screen name, severity, 
   assert.equal(byScreenNameMetadataOnly[0].assertions.length, 6);
   assert.equal(byScreenNameMetadataOnly[0].matchedByReportMetadataOnly, true);
 
-  // Multi-criteria: Failed + Critical
   const failedCritical = filterReportsWithAssertions(SAMPLE_REPORTS, {
     ...DEFAULT_REPORT_FILTER_CRITERIA,
     status: 'failed',
@@ -262,7 +282,6 @@ test('filterReportsWithAssertions searches by rule code, screen name, severity, 
     ['FIN-PREC-101', 'FIN-GRD-102']
   );
 
-  // Multi-criteria: Warning + Medium across multiple reports
   const warningMedium = filterReportsWithAssertions(SAMPLE_REPORTS, {
     ...DEFAULT_REPORT_FILTER_CRITERIA,
     status: 'warning',
@@ -276,7 +295,6 @@ test('filterReportsWithAssertions searches by rule code, screen name, severity, 
     ['FIN-A11Y-302', 'FIN-CMP-003', 'FIN-EDGE-303']
   );
 
-  // Suite + category combination
   const complianceInExecution = filterReportsWithAssertions(SAMPLE_REPORTS, {
     ...DEFAULT_REPORT_FILTER_CRITERIA,
     category: 'Order Execution',
@@ -285,7 +303,6 @@ test('filterReportsWithAssertions searches by rule code, screen name, severity, 
   assert.equal(complianceInExecution.length, 1);
   assert.equal(complianceInExecution[0].assertions[0].ruleCode, 'FIN-CMP-003');
 
-  // Unmatched query returns empty list
   const unmatched = filterReportsWithAssertions(SAMPLE_REPORTS, {
     ...DEFAULT_REPORT_FILTER_CRITERIA,
     query: 'NONEXISTENT-RULE-999',
@@ -293,53 +310,139 @@ test('filterReportsWithAssertions searches by rule code, screen name, severity, 
   assert.equal(unmatched.length, 0);
 });
 
-test('hasValidImageMagicBytes and validateQaRequest reject spoofed image payloads and credentialed routes', () => {
-  const validPngBase64 = Buffer.from([
+test('image structure validation rejects truncated, spoofed, and >40MP images while accepting valid headers', () => {
+  const truncatedPngBase64 = Buffer.from([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
   ]).toString('base64');
-  const validJpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64');
-  const validWebpBase64 = Buffer.from('RIFF\x24\x00\x00\x00WEBP', 'binary').toString('base64');
+
+  const valid1x1PngBase64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x02, 0x00, 0x00, 0x00,
+  ]).toString('base64');
+
+  const oversized8000x6000PngBase64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x1f, 0x40, 0x00, 0x00, 0x17, 0x70,
+    0x08, 0x02, 0x00, 0x00, 0x00,
+  ]).toString('base64');
+
+  const valid1x1JpegBase64 = Buffer.from([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01,
+  ]).toString('base64');
+
+  const valid1x1WebpBase64 = Buffer.concat([
+    Buffer.from('RIFF', 'ascii'),
+    Buffer.from([0x16, 0x00, 0x00, 0x00]),
+    Buffer.from('WEBPVP8X', 'ascii'),
+    Buffer.from([0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+  ]).toString('base64');
+
   const spoofedSvgBase64 = Buffer.from('<svg onload="alert(1)"></svg>', 'utf8').toString('base64');
 
-  assert.equal(hasValidImageMagicBytes(validPngBase64, 'image/png'), true);
-  assert.equal(hasValidImageMagicBytes(validJpegBase64, 'image/jpeg'), true);
-  assert.equal(hasValidImageMagicBytes(validWebpBase64, 'image/webp'), true);
+  assert.equal(hasValidImageMagicBytes(valid1x1PngBase64, 'image/png'), true);
+  assert.equal(hasValidImageMagicBytes(valid1x1JpegBase64, 'image/jpeg'), true);
+  assert.equal(hasValidImageMagicBytes(valid1x1WebpBase64, 'image/webp'), true);
   assert.equal(hasValidImageMagicBytes(spoofedSvgBase64, 'image/png'), false);
-  assert.equal(hasValidImageMagicBytes(validJpegBase64, 'image/png'), false);
+  assert.equal(hasValidImageMagicBytes(valid1x1JpegBase64, 'image/png'), false);
 
   assert.equal(isValidTargetRoute('https://user:secret@staging.broker.example/orders'), false);
+  assert.equal(sanitizeText('Order\u202E\u200BTicket'), 'OrderTicket');
 
-  const spoofedReq = validateQaRequest({
-    screenName: 'Margin Screen',
-    category: 'Margin & Risk',
-    environment: 'Staging',
-    targetRoute: 'https://user:pass@broker.example/margin',
-    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
-    suites: ['precision'],
-    screenshotBase64: spoofedSvgBase64,
-    screenshotMimeType: 'image/png',
-  });
-  assert.equal(spoofedReq.success, false);
-  if (!spoofedReq.success) {
-    assert.ok(spoofedReq.fieldErrors.screenshotBase64);
-    assert.ok(spoofedReq.fieldErrors.targetRoute);
-  }
-
-  const acceptedReq = validateQaRequest({
+  const truncatedReq = validateQaRequest({
     screenName: 'Margin Screen',
     category: 'Margin & Risk',
     environment: 'Staging',
     targetRoute: '/margin/monitor',
     specification: 'Displays maintenance margin ratio and liquidation warning banner.',
     suites: ['precision'],
-    screenshotBase64: validPngBase64,
+    screenshotBase64: truncatedPngBase64,
     screenshotMimeType: 'image/png',
   });
-  assert.equal(acceptedReq.success, true);
+  assert.equal(truncatedReq.success, false);
+
+  const oversizedReq = validateQaRequest({
+    screenName: 'Margin Screen',
+    category: 'Margin & Risk',
+    environment: 'Staging',
+    targetRoute: '/margin/monitor',
+    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
+    suites: ['precision'],
+    screenshotBase64: oversized8000x6000PngBase64,
+    screenshotMimeType: 'image/png',
+  });
+  assert.equal(oversizedReq.success, false);
+
+  const acceptedPng = validateQaRequest({
+    screenName: 'Margin Screen',
+    category: 'Margin & Risk',
+    environment: 'Staging',
+    targetRoute: '/margin/monitor',
+    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
+    suites: ['precision'],
+    screenshotBase64: valid1x1PngBase64,
+    screenshotMimeType: 'image/png',
+  });
+  assert.equal(acceptedPng.success, true);
+
+  const acceptedJpeg = validateQaRequest({
+    screenName: 'Margin Screen',
+    category: 'Margin & Risk',
+    environment: 'Staging',
+    targetRoute: '/margin/monitor',
+    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
+    suites: ['precision'],
+    screenshotBase64: valid1x1JpegBase64,
+    screenshotMimeType: 'image/jpeg',
+  });
+  assert.equal(acceptedJpeg.success, true);
+
+  const acceptedWebp = validateQaRequest({
+    screenName: 'Margin Screen',
+    category: 'Margin & Risk',
+    environment: 'Staging',
+    targetRoute: '/margin/monitor',
+    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
+    suites: ['precision'],
+    screenshotBase64: valid1x1WebpBase64,
+    screenshotMimeType: 'image/webp',
+  });
+  assert.equal(acceptedWebp.success, true);
 
   assert.equal(intelligenceRequestSchema.safeParse({ focus: 'fx-margin', refresh: false }).success, true);
   assert.equal(intelligenceRequestSchema.safeParse({ focus: 'fx-margin', extra: 'bad' }).success, false);
   assert.equal(intelligenceRequestSchema.safeParse({ focus: 'invalid' }).success, false);
+});
+
+test('redactSensitiveText masks PANs, SSNs, and account/routing numbers without altering normal order amounts', () => {
+  assert.equal(passesLuhnCheck('4532015112830366'), true);
+  assert.equal(passesLuhnCheck('4532015112830367'), false);
+
+  const result = redactSensitiveText(
+    'Order 100.50 USD with card 4532-0151-1283-0366, SSN 123-45-6789, and Account: CHK98765432.'
+  );
+  assert.equal(result.counts.panCount, 1);
+  assert.equal(result.counts.ssnCount, 1);
+  assert.equal(result.counts.accountCount, 1);
+  assert.equal(result.counts.total, 3);
+  assert.ok(result.redactedText.includes('[REDACTED_PAN]'));
+  assert.ok(result.redactedText.includes('[REDACTED_SSN]'));
+  assert.ok(result.redactedText.includes('[REDACTED_ACCOUNT]'));
+  assert.ok(result.redactedText.includes('100.50 USD'));
+});
+
+test('roundHalfEven and market formatting use banker rounding', () => {
+  assert.equal(roundHalfEven(0.125, 2), 0.12);
+  assert.equal(roundHalfEven(0.135, 2), 0.14);
+  assert.equal(roundHalfEven(2.5, 0), 2);
+  assert.equal(roundHalfEven(3.5, 0), 4);
+  assert.equal(
+    formatQuoteValue({ price: 1.125, decimals: 2, unitPrefix: '$' }),
+    '$1.12'
+  );
+  assert.equal(computeSpreadBps(100, 100.5), 49.88);
 });
 
 

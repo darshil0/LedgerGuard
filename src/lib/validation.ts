@@ -64,63 +64,181 @@ export function isValidTargetRoute(route: string): boolean {
   }
 }
 
-export function hasValidImageMagicBytes(
-  base64Data: string,
-  mimeType: (typeof ALLOWED_SCREENSHOT_MIMES)[number]
-): boolean {
+export const MAX_IMAGE_PIXELS = 40_000_000;
+export const MAX_IMAGE_DIMENSION = 16_384;
+
+function decodeBase64Prefix(base64Data: string, maxChars = 88_000): Uint8Array | null {
   try {
-    const headerBase64 = base64Data.slice(0, 24);
-    if (headerBase64.length < 4) return false;
-    const binary = globalThis.atob(headerBase64);
+    const sliceLen = Math.min(base64Data.length, maxChars) & ~3;
+    if (sliceLen < 4) return null;
+    const binary = globalThis.atob(base64Data.slice(0, sliceLen));
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) {
       bytes[i] = binary.charCodeAt(i);
     }
-
-    if (mimeType === 'image/png') {
-      // PNG signature: 89 50 4E 47 0D 0A 1A 0A
-      return (
-        bytes.length >= 8 &&
-        bytes[0] === 0x89 &&
-        bytes[1] === 0x50 &&
-        bytes[2] === 0x4e &&
-        bytes[3] === 0x47 &&
-        bytes[4] === 0x0d &&
-        bytes[5] === 0x0a &&
-        bytes[6] === 0x1a &&
-        bytes[7] === 0x0a
-      );
-    }
-
-    if (mimeType === 'image/jpeg') {
-      // JPEG signature: FF D8 FF
-      return (
-        bytes.length >= 3 &&
-        bytes[0] === 0xff &&
-        bytes[1] === 0xd8 &&
-        bytes[2] === 0xff
-      );
-    }
-
-    if (mimeType === 'image/webp') {
-      // WebP signature: "RIFF" + 4 bytes size + "WEBP"
-      return (
-        bytes.length >= 12 &&
-        bytes[0] === 0x52 &&
-        bytes[1] === 0x49 &&
-        bytes[2] === 0x46 &&
-        bytes[3] === 0x46 &&
-        bytes[8] === 0x57 &&
-        bytes[9] === 0x45 &&
-        bytes[10] === 0x42 &&
-        bytes[11] === 0x50
-      );
-    }
-
-    return false;
+    return bytes;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function parseImageDimensions(
+  bytes: Uint8Array,
+  mimeType: (typeof ALLOWED_SCREENSHOT_MIMES)[number]
+): { width: number; height: number } | null {
+  if (mimeType === 'image/png') {
+    if (bytes.length < 24) return null;
+    // IHDR chunk name at bytes 12..15
+    if (
+      bytes[12] !== 0x49 ||
+      bytes[13] !== 0x48 ||
+      bytes[14] !== 0x44 ||
+      bytes[15] !== 0x52
+    ) {
+      return null;
+    }
+    const width =
+      ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+    const height =
+      ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+    return { width, height };
+  }
+
+  if (mimeType === 'image/webp') {
+    if (bytes.length < 30) return null;
+    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+    if (chunk === 'VP8X') {
+      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      return { width, height };
+    }
+    if (chunk === 'VP8 ') {
+      if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
+      const width = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
+      const height = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
+      return { width, height };
+    }
+    if (chunk === 'VP8L') {
+      if (bytes[20] !== 0x2f) return null;
+      const b1 = bytes[21];
+      const b2 = bytes[22];
+      const b3 = bytes[23];
+      const b4 = bytes[24];
+      const width = 1 + (((b2 & 0x3f) << 8) | b1);
+      const height = 1 + (((b4 & 0x0f) << 10) | (b3 << 2) | ((b2 & 0xc0) >> 6));
+      return { width, height };
+    }
+    return null;
+  }
+
+  if (mimeType === 'image/jpeg') {
+    let offset = 2;
+    while (offset + 4 < bytes.length) {
+      if (bytes[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      while (offset < bytes.length && bytes[offset] === 0xff) {
+        offset += 1;
+      }
+      if (offset >= bytes.length) break;
+      const marker = bytes[offset];
+      offset += 1;
+      if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+        continue;
+      }
+      if (offset + 2 > bytes.length) break;
+      const segLen = (bytes[offset] << 8) | bytes[offset + 1];
+      if (segLen < 2) return null;
+
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof) {
+        if (offset + 7 > bytes.length) return null;
+        const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+        const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+        return { width, height };
+      }
+      offset += segLen;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+export function hasValidImageMagicBytes(
+  base64Data: string,
+  mimeType: (typeof ALLOWED_SCREENSHOT_MIMES)[number]
+): boolean {
+  const bytes = decodeBase64Prefix(base64Data, 64);
+  if (!bytes) return false;
+
+  if (mimeType === 'image/png') {
+    return (
+      bytes.length >= 8 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    );
+  }
+
+  if (mimeType === 'image/jpeg') {
+    return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+
+  if (mimeType === 'image/webp') {
+    return (
+      bytes.length >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    );
+  }
+
+  return false;
+}
+
+export function validateScreenshotStructure(
+  base64Data: string,
+  mimeType: (typeof ALLOWED_SCREENSHOT_MIMES)[number]
+): string | null {
+  if (!hasValidImageMagicBytes(base64Data, mimeType)) {
+    return 'Uploaded file header does not match the declared PNG, JPEG, or WebP format.';
+  }
+
+  const bytes = decodeBase64Prefix(base64Data);
+  if (!bytes) {
+    return 'Screenshot data could not be decoded.';
+  }
+
+  const dims = parseImageDimensions(bytes, mimeType);
+  if (!dims || dims.width < 1 || dims.height < 1) {
+    return 'Uploaded image has corrupt or unreadable dimensions.';
+  }
+
+  if (
+    dims.width > MAX_IMAGE_DIMENSION ||
+    dims.height > MAX_IMAGE_DIMENSION ||
+    dims.width * dims.height > MAX_IMAGE_PIXELS
+  ) {
+    return 'Screenshot dimensions exceed the 40-megapixel safety limit.';
+  }
+
+  return null;
 }
 
 export const qaAnalysisRequestSchema = z
@@ -184,16 +302,18 @@ export const qaAnalysisRequestSchema = z
         message: 'Screenshot data is missing.',
       });
     }
-    if (
-      val.screenshotBase64 &&
-      val.screenshotMimeType &&
-      !hasValidImageMagicBytes(val.screenshotBase64, val.screenshotMimeType)
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['screenshotBase64'],
-        message: 'Uploaded file header does not match the declared PNG, JPEG, or WebP format.',
-      });
+    if (val.screenshotBase64 && val.screenshotMimeType) {
+      const imageError = validateScreenshotStructure(
+        val.screenshotBase64,
+        val.screenshotMimeType
+      );
+      if (imageError) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['screenshotBase64'],
+          message: imageError,
+        });
+      }
     }
   });
 

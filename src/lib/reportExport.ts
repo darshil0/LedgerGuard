@@ -8,12 +8,23 @@ export function escapeCsvCell(raw: string): string {
   return `"${escaped}"`;
 }
 
+export const UTF8_BOM = '\uFEFF';
+
 export function buildExportFilename(screenName: string, ext: 'json' | 'csv'): string {
-  const slug = screenName
+  const asciiSlug = screenName
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  const base = slug || 'qa-report';
+
+  const unicodeSlug = screenName
+    .trim()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+
+  const base = asciiSlug || unicodeSlug || 'qa-report';
   return `${base}-qa-report.${ext}`;
 }
 
