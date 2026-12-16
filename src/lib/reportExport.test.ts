@@ -25,18 +25,21 @@ test('escapeCsvCell neutralizes spreadsheet formula prefixes while keeping signe
   assert.equal(escapeCsvCell('+SUM(A1:A2)'), '"\'+SUM(A1:A2)"');
   assert.equal(escapeCsvCell('-100'), '"-100"');
   assert.equal(escapeCsvCell('-5.25'), '"-5.25"');
+  assert.equal(escapeCsvCell("-2+3+cmd|' /C calc'!A0"), '"\'-2+3+cmd|\' /C calc\'!A0"');
+  assert.equal(escapeCsvCell('-1+1'), '"\'-1+1"');
   assert.equal(escapeCsvCell('-cmd'), '"\'-cmd"');
   assert.equal(escapeCsvCell('@malicious'), '"\'@malicious"');
   assert.equal(escapeCsvCell('Normal, "quoted" text'), '"Normal, ""quoted"" text"');
 });
 
-test('formatReportAsCsv outputs header plus one row per assertion and UTF8_BOM constant exists', () => {
+test('formatReportAsCsv outputs header with provenance columns plus one row per assertion and UTF8_BOM constant exists', () => {
   assert.equal(UTF8_BOM, '\uFEFF');
   const report = SAMPLE_REPORTS[1];
   const csv = formatReportAsCsv(report);
   const lines = csv.split('\r\n');
   assert.equal(lines.length, 1 + report.assertions.length);
   assert.ok(lines[0].startsWith('"Report ID","Screen Name","Category"'));
+  assert.ok(lines[0].includes('"Source","Request ID","Input Hash","Prompt Hash"'));
   assert.ok(lines[1].includes(report.assertions[0].ruleCode));
 });
 

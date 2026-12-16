@@ -4,7 +4,15 @@ const SENSITIVE_QUERY_PARAM_RE =
 const BEARER_TOKEN_RE = /(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi;
 
 const KEY_VALUE_SECRET_RE =
-  /\b(secret|password|token|api_key|apikey|sessionSecret)=([^\s&;'"]+)/gi;
+  /\b(secret|password|passwd|token|access_token|api_key|apikey|sessionSecret)=([^\s&;'"]+)/gi;
+
+const JSON_SECRET_RE =
+  /("?(?:api_?key|secret|password|passwd|token|access_token|sessionSecret|setup_?token|authorization|x-api-key)"?\s*:\s*")([^"]+)(")/gi;
+
+const HEADER_TOKEN_SECRET_RE =
+  /\b(Authorization\s*:\s*(?:Basic|Digest|Token)\s+|X-Api-Key\s*:\s*)([^\s,;"'\r\n]+)/gi;
+
+const COOKIE_HEADER_RE = /\b((?:Set-)?Cookie\s*:\s*)([^\r\n]+)/gi;
 
 const GOOGLE_API_KEY_RE = /\bAIza[0-9A-Za-z_-]{10,}\b/g;
 
@@ -12,6 +20,9 @@ export function sanitizeErrorForLog(raw: string): string {
   return raw
     .replace(SENSITIVE_QUERY_PARAM_RE, '$1[REDACTED]')
     .replace(BEARER_TOKEN_RE, '$1[REDACTED]')
+    .replace(JSON_SECRET_RE, '$1[REDACTED]$3')
+    .replace(HEADER_TOKEN_SECRET_RE, '$1[REDACTED]')
+    .replace(COOKIE_HEADER_RE, '$1[REDACTED]')
     .replace(KEY_VALUE_SECRET_RE, '$1=[REDACTED]')
     .replace(GOOGLE_API_KEY_RE, '[REDACTED_KEY]')
     .replace(/[\r\n\t]+/g, ' ')

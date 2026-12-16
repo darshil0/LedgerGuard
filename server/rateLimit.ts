@@ -8,6 +8,7 @@ export interface RateLimiterOptions {
   windowMs: number;
   maxRequests: number;
   message: string;
+  keyFn?: (req: Request) => string;
 }
 
 export class SlidingWindowRateLimiter {
@@ -61,14 +62,16 @@ export class SlidingWindowRateLimiter {
 }
 
 export function extractClientKey(req: Request): string {
-  return req.ip || req.socket.remoteAddress || 'unknown';
+  const raw = req.ip || req.socket.remoteAddress || 'unknown';
+  return raw.startsWith('::ffff:') ? raw.slice(7) : raw;
 }
 
 export function createRateLimitMiddleware(options: RateLimiterOptions) {
   const limiter = new SlidingWindowRateLimiter(options.windowMs, options.maxRequests);
+  const resolveKey = options.keyFn ?? extractClientKey;
 
   return (req: Request, res: Response, next: NextFunction): void => {
-    const key = extractClientKey(req);
+    const key = resolveKey(req);
     const result = limiter.check(key);
 
     res.setHeader('X-RateLimit-Limit', String(options.maxRequests));

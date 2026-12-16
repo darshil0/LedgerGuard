@@ -8,7 +8,11 @@ import {
   isSameOriginRequest,
   sanitizeErrorForLog,
 } from '../server.ts';
-import { buildAuthConfigFromPassword } from './auth.ts';
+import {
+  AuthConfigError,
+  buildAuthConfigFromPassword,
+  readAuthConfig,
+} from './auth.ts';
 import { SlidingWindowRateLimiter } from './rateLimit.ts';
 
 test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, cross-domain, and permissions policies', () => {
@@ -24,17 +28,21 @@ test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, cross-domain,
   assert.ok(prodHeaders['Content-Security-Policy'].includes("default-src 'self'"));
   assert.ok(prodHeaders['Content-Security-Policy'].includes("script-src 'self'"));
   assert.ok(prodHeaders['Content-Security-Policy'].includes("object-src 'none'"));
+  assert.equal(prodHeaders['Cross-Origin-Opener-Policy'], 'same-origin-allow-popups');
   // Ensure we do not block iframe preview embedding
   assert.equal(prodHeaders['X-Frame-Options'], undefined);
 });
 
-test('sanitizeErrorForLog redacts query keys, tokens, secrets, and bearer headers', () => {
+test('sanitizeErrorForLog redacts query keys, tokens, secrets, JSON fields, and header forms', () => {
   const raw =
-    'Fetch failed for https://generativelanguage.googleapis.com/v1?key=AIzaSecret123&token=tok999 with Authorization: Bearer eyJhbGciOi.secret.sig';
+    'Fetch failed for https://generativelanguage.googleapis.com/v1?key=AIzaSecret123&token=tok999 with Authorization: Bearer eyJhbGciOi.secret.sig {"api_key":"secret-json-key","password":"secret-pw"} X-Api-Key: hdrSecret99';
   const redacted = sanitizeErrorForLog(raw);
   assert.ok(!redacted.includes('AIzaSecret123'));
   assert.ok(!redacted.includes('tok999'));
   assert.ok(!redacted.includes('eyJhbGciOi.secret.sig'));
+  assert.ok(!redacted.includes('secret-json-key'));
+  assert.ok(!redacted.includes('secret-pw'));
+  assert.ok(!redacted.includes('hdrSecret99'));
   assert.ok(redacted.includes('key=[REDACTED]'));
   assert.ok(redacted.includes('token=[REDACTED]'));
   assert.ok(redacted.includes('Bearer [REDACTED]'));
@@ -215,6 +223,23 @@ test('createApp enforces auth, cross-origin, non-JSON, invalid schema, oversized
     }
     assert.equal(got429, true);
     assert.ok(retryAfterHeader && Number(retryAfterHeader) >= 1);
+
+    // 7. Logout revokes session jti so replaying the old cookie returns 401
+    const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: {
+        Cookie: sessionCookie,
+        Origin: baseUrl,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(logoutRes.status, 200);
+
+    const replayAfterLogout = await fetch(`${baseUrl}/api/health`, {
+      headers: { Cookie: sessionCookie },
+    });
+    assert.equal(replayAfterLogout.status, 401);
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve()))
@@ -222,4 +247,58 @@ test('createApp enforces auth, cross-origin, non-JSON, invalid schema, oversized
   }
 });
 
+test('readAuthConfig fails closed on invalid password/secret and /api/auth/setup requires setupToken', async () => {
+  const prevPass = process.env.LEDGERGUARD_ACCESS_PASSWORD;
+  const prevSecret = process.env.LEDGERGUARD_SESSION_SECRET;
+  try {
+    process.env.LEDGERGUARD_ACCESS_PASSWORD = 'too-short';
+    delete process.env.LEDGERGUARD_SESSION_SECRET;
+    assert.throws(() => readAuthConfig(), AuthConfigError);
 
+    process.env.LEDGERGUARD_ACCESS_PASSWORD = 'valid-long-password-16chars';
+    process.env.LEDGERGUARD_SESSION_SECRET = 'short-secret';
+    assert.throws(() => readAuthConfig(), AuthConfigError);
+  } finally {
+    if (prevPass === undefined) delete process.env.LEDGERGUARD_ACCESS_PASSWORD;
+    else process.env.LEDGERGUARD_ACCESS_PASSWORD = prevPass;
+    if (prevSecret === undefined) delete process.env.LEDGERGUARD_SESSION_SECRET;
+    else process.env.LEDGERGUARD_SESSION_SECRET = prevSecret;
+  }
+
+  const setupToken = 'one-time-setup-token-xyz123';
+  const app = createApp({ authConfig: null, setupToken });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // Missing or wrong setupToken returns 403
+    const rejectedSetup = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ setupToken: 'wrong-token', password: 'initial-workspace-password-16chars' }),
+    });
+    assert.equal(rejectedSetup.status, 403);
+
+    // Valid setupToken succeeds and prevents subsequent claims (409)
+    const acceptedSetup = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ setupToken, password: 'initial-workspace-password-16chars' }),
+    });
+    assert.equal(acceptedSetup.status, 200);
+
+    const repeatSetup = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ setupToken, password: 'another-workspace-password-16chars' }),
+    });
+    assert.equal(repeatSetup.status, 409);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});

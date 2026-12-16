@@ -15,16 +15,19 @@ import { fetchLiveMarketSnapshot } from './server/marketData.ts';
 import { createRateLimitMiddleware } from './server/rateLimit.ts';
 import { intelligenceRequestSchema, validateQaRequest } from './src/lib/validation.ts';
 import {
-  buildAuthConfigFromPassword,
+  buildAuthConfigFromPasswordAsync,
   clearSessionCookie,
   createAuthenticationMiddleware,
   createSessionToken,
+  generateSetupToken,
   hasValidSession,
   isValidPasswordCandidate,
   readAuthConfig,
   resolveSessionSecret,
+  revokeSessionFromRequest,
   setSessionCookie,
   verifyAccessPassword,
+  verifySetupToken,
 } from './server/auth.ts';
 import type { AuthConfig } from './server/auth.ts';
 import { sendGeminiErrorResponse } from './server/geminiErrors.ts';
@@ -34,6 +37,10 @@ export { sanitizeErrorForLog } from './server/logging.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const hasProductionFlag = process.argv.includes('--production');
+if (hasProductionFlag && process.env.NODE_ENV !== 'production') {
+  process.env.NODE_ENV = 'production';
+}
 const isProduction = process.env.NODE_ENV === 'production';
 
 export function buildSecurityHeaders(production: boolean): Record<string, string> {
@@ -61,6 +68,7 @@ export function buildSecurityHeaders(production: boolean): Record<string, string
     'X-DNS-Prefetch-Control': 'off',
     'X-Permitted-Cross-Domain-Policies': 'none',
     'Cross-Origin-Resource-Policy': 'cross-origin',
+    'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
   };
 }
 
@@ -111,6 +119,7 @@ function requireJsonAndSameOrigin(req: Request, res: Response, next: NextFunctio
 
 export interface AppOptions {
   authConfig?: AuthConfig | null;
+  setupToken?: string | null;
 }
 
 export function getTrustProxyHops(raw = process.env.TRUST_PROXY_HOPS): number {
@@ -137,8 +146,16 @@ export function createApp(options: AppOptions = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', getTrustProxyHops());
+
   let activeAuthConfig: AuthConfig | null =
     options.authConfig === undefined ? readAuthConfig() : options.authConfig;
+  let activeSetupToken: string | null =
+    activeAuthConfig !== null
+      ? null
+      : options.setupToken !== undefined
+        ? options.setupToken
+        : generateSetupToken();
+
   const requireAuthenticated = createAuthenticationMiddleware(() => activeAuthConfig);
 
   const securityHeaders = buildSecurityHeaders(isProduction);
@@ -173,6 +190,13 @@ export function createApp(options: AppOptions = {}) {
     message: 'Too many sign-in attempts. Wait a minute before trying again.',
   });
 
+  const globalAuthLimiter = createRateLimitMiddleware({
+    windowMs: 60_000,
+    maxRequests: 40,
+    keyFn: () => 'auth:global',
+    message: 'Authentication service is temporarily throttled. Wait a minute and try again.',
+  });
+
   app.get('/api/auth/session', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -184,10 +208,11 @@ export function createApp(options: AppOptions = {}) {
 
   app.post(
     '/api/auth/setup',
+    globalAuthLimiter,
     authLimiter,
     requireJsonAndSameOrigin,
     express.json({ limit: '4kb' }),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
       if (activeAuthConfig !== null) {
         res.status(409).json({
@@ -195,6 +220,15 @@ export function createApp(options: AppOptions = {}) {
         });
         return;
       }
+
+      if (!verifySetupToken(req.body?.setupToken, activeSetupToken)) {
+        res.status(403).json({
+          error:
+            'Invalid or missing setup token. Enter the one-time setup token printed in server startup logs or configured via LEDGERGUARD_SETUP_TOKEN.',
+        });
+        return;
+      }
+
       const password = req.body?.password;
       if (!isValidPasswordCandidate(password)) {
         res.status(400).json({
@@ -202,8 +236,10 @@ export function createApp(options: AppOptions = {}) {
         });
         return;
       }
+
       const sessionSecret = resolveSessionSecret();
-      activeAuthConfig = buildAuthConfigFromPassword(password, sessionSecret, 'setup');
+      activeAuthConfig = await buildAuthConfigFromPasswordAsync(password, sessionSecret, 'setup');
+      activeSetupToken = null;
       const token = createSessionToken(activeAuthConfig.sessionSecret);
       setSessionCookie(res, token, shouldUseSecureCookie(req));
       res.status(200).json({ configured: true, needsSetup: false, authenticated: true });
@@ -212,10 +248,11 @@ export function createApp(options: AppOptions = {}) {
 
   app.post(
     '/api/auth/login',
+    globalAuthLimiter,
     authLimiter,
     requireJsonAndSameOrigin,
     express.json({ limit: '4kb' }),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
       if (!activeAuthConfig) {
         res.status(503).json({
@@ -223,7 +260,8 @@ export function createApp(options: AppOptions = {}) {
         });
         return;
       }
-      if (!verifyAccessPassword(req.body?.password, activeAuthConfig)) {
+      const passwordOk = await verifyAccessPassword(req.body?.password, activeAuthConfig);
+      if (!passwordOk) {
         res.status(401).json({ error: 'The access password is incorrect.' });
         return;
       }
@@ -239,6 +277,9 @@ export function createApp(options: AppOptions = {}) {
     express.json({ limit: '1kb' }),
     (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
+      if (activeAuthConfig) {
+        revokeSessionFromRequest(req, activeAuthConfig);
+      }
       clearSessionCookie(res, shouldUseSecureCookie(req));
       res.status(200).json({ authenticated: false });
     }
@@ -279,12 +320,30 @@ export function createApp(options: AppOptions = {}) {
         return;
       }
 
+      const abortController = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) {
+          abortController.abort(new DOMException('Client disconnected', 'AbortError'));
+        }
+      };
+      res.once('close', onClose);
+
       try {
         const snapshot = await fetchLiveMarketSnapshot(parsedBody.data.refresh);
-        const brief = await generateGeminiIntelligence(parsedBody.data.focus, snapshot);
-        res.status(200).json({ brief, snapshot });
+        const brief = await generateGeminiIntelligence(
+          parsedBody.data.focus,
+          snapshot,
+          abortController.signal
+        );
+        if (!res.writableEnded) {
+          res.status(200).json({ brief, snapshot });
+        }
       } catch (error) {
-        sendGeminiErrorResponse(res, error, 'Market Intelligence');
+        if (!res.writableEnded && !res.headersSent) {
+          sendGeminiErrorResponse(res, error, 'Market Intelligence');
+        }
+      } finally {
+        res.off('close', onClose);
       }
     }
   );
@@ -307,6 +366,14 @@ export function createApp(options: AppOptions = {}) {
         return;
       }
 
+      const abortController = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) {
+          abortController.abort(new DOMException('Client disconnected', 'AbortError'));
+        }
+      };
+      res.once('close', onClose);
+
       try {
         let liveSnapshot = null;
         if (validation.data.includeLiveMarketContext !== false) {
@@ -319,11 +386,18 @@ export function createApp(options: AppOptions = {}) {
         const report = await analyzeFinancialScreen(
           validation.data,
           liveSnapshot,
-          String(res.locals.requestId)
+          String(res.locals.requestId),
+          abortController.signal
         );
-        res.status(200).json({ report });
+        if (!res.writableEnded) {
+          res.status(200).json({ report });
+        }
       } catch (error) {
-        sendGeminiErrorResponse(res, error, 'QA Analyze');
+        if (!res.writableEnded && !res.headersSent) {
+          sendGeminiErrorResponse(res, error, 'QA Analyze');
+        }
+      } finally {
+        res.off('close', onClose);
       }
     }
   );
@@ -360,13 +434,22 @@ export function createApp(options: AppOptions = {}) {
 }
 
 async function startServer() {
-  if (!readAuthConfig()) {
+  const initialAuthConfig = readAuthConfig();
+  let setupToken: string | null = null;
+  if (!initialAuthConfig) {
+    setupToken = generateSetupToken();
     console.warn(
-      'LEDGERGUARD_ACCESS_PASSWORD is not configured; workspace will prompt for first-run password setup.'
+      'LEDGERGUARD_ACCESS_PASSWORD is not configured; workspace requires first-run setup with the server setup token.'
+    );
+    console.info(`[LedgerGuard Setup] One-time setup token: ${setupToken}`);
+  }
+  if (isProduction && getTrustProxyHops() === 0) {
+    console.warn(
+      '[Security] TRUST_PROXY_HOPS is 0 in production. Behind a reverse proxy, client rate limits share one IP bucket.'
     );
   }
   await validateGeminiModelAtStartup();
-  const app = createApp();
+  const app = createApp({ authConfig: initialAuthConfig, setupToken });
   const port = Number(process.env.PORT) || 3000;
   let closeDevServer: (() => Promise<void>) | undefined;
 
@@ -392,7 +475,7 @@ async function startServer() {
   }
 
   const server = app.listen(port, '0.0.0.0', () => {
-    console.log(`LedgerGuard QA server listening on port ${port}`);
+    console.log(`LedgerGuard QA server listening on port ${port} (${isProduction ? 'production' : 'development'})`);
   });
 
   const shutdown = (signal: string) => {

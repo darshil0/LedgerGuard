@@ -56,6 +56,7 @@ export interface CrossVenueSpread {
 
 export interface LiveMarketSnapshot {
   fetchedAt: string;
+  stale?: boolean;
   quotes: MarketQuote[];
   spreads: CrossVenueSpread[];
   sources: MarketFeedSourceStatus[];
@@ -100,6 +101,7 @@ export interface RedactionSummary {
   panCount: number;
   ssnCount: number;
   accountCount: number;
+  piiCount?: number;
 }
 
 export interface QaReport {

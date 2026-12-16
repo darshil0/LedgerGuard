@@ -140,6 +140,16 @@ test('runStaticFinancialChecks ignores negated claims and omits transactional gu
     suites: ['guardrails', 'compliance', 'accessibility', 'edge-cases'],
   });
   assert.equal(kycAssertions.find((a) => a.ruleCode === 'FIN-GRD-002'), undefined);
+
+  const validPhrasing = runStaticFinancialChecks({
+    screenName: 'Order Ticket',
+    category: 'Order Execution',
+    environment: 'Staging',
+    specification: 'Submit button is disabled after the first click. Fees displayed, never hidden.',
+    suites: ['guardrails', 'compliance'],
+  });
+  assert.equal(validPhrasing.find((a) => a.ruleCode === 'FIN-GRD-002')?.status, 'passed');
+  assert.equal(validPhrasing.find((a) => a.ruleCode === 'FIN-CMP-003')?.status, 'passed');
 });
 
 test('computeReportStatus derives overall status accurately', () => {
@@ -350,6 +360,7 @@ test('image structure validation rejects truncated, spoofed, and >40MP images wh
 
   assert.equal(isValidTargetRoute('https://user:secret@staging.broker.example/orders'), false);
   assert.equal(sanitizeText('Order\u202E\u200BTicket'), 'OrderTicket');
+  assert.equal(sanitizeText('नमस्ते\u200Dभारत 👨‍👩‍👧‍👦'), 'नमस्ते\u200Dभारत 👨‍👩‍👧‍👦');
 
   const truncatedReq = validateQaRequest({
     screenName: 'Margin Screen',
@@ -399,6 +410,28 @@ test('image structure validation rejects truncated, spoofed, and >40MP images wh
   });
   assert.equal(acceptedJpeg.success, true);
 
+  // JPEG with >64KB APP1/APP2 EXIF/ICC segments before SOF0 must still succeed
+  const appChunkPayload = Buffer.alloc(60_000, 0x41);
+  const bigExifJpegBase64 = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    Buffer.from([0xff, 0xe1, 0xea, 0x62]), // APP1 segLen = 60002 (2 + 60000)
+    appChunkPayload,
+    Buffer.from([0xff, 0xe2, 0xea, 0x62]), // APP2 segLen = 60002 (total metadata > 120 KB)
+    appChunkPayload,
+    Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01]),
+  ]).toString('base64');
+  const acceptedBigExifJpeg = validateQaRequest({
+    screenName: 'Margin Screen',
+    category: 'Margin & Risk',
+    environment: 'Staging',
+    targetRoute: '/margin/monitor',
+    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
+    suites: ['precision'],
+    screenshotBase64: bigExifJpegBase64,
+    screenshotMimeType: 'image/jpeg',
+  });
+  assert.equal(acceptedBigExifJpeg.success, true);
+
   const acceptedWebp = validateQaRequest({
     screenName: 'Margin Screen',
     category: 'Margin & Risk',
@@ -416,7 +449,7 @@ test('image structure validation rejects truncated, spoofed, and >40MP images wh
   assert.equal(intelligenceRequestSchema.safeParse({ focus: 'invalid' }).success, false);
 });
 
-test('redactSensitiveText masks PANs, SSNs, and account/routing numbers without altering normal order amounts', () => {
+test('redactSensitiveText masks PANs, SSNs, emails, and account numbers without corrupting status prose', () => {
   assert.equal(passesLuhnCheck('4532015112830366'), true);
   assert.equal(passesLuhnCheck('4532015112830367'), false);
 
@@ -431,6 +464,15 @@ test('redactSensitiveText masks PANs, SSNs, and account/routing numbers without 
   assert.ok(result.redactedText.includes('[REDACTED_SSN]'));
   assert.ok(result.redactedText.includes('[REDACTED_ACCOUNT]'));
   assert.ok(result.redactedText.includes('100.50 USD'));
+
+  const proseCheck = redactSensitiveText(
+    'Account: overdrawn state blocks order; Account is frozen. Contact qa@broker.example or 4532.0151.1283.0366, SSN 123 45 6789.'
+  );
+  assert.ok(proseCheck.redactedText.includes('Account: overdrawn state'));
+  assert.ok(proseCheck.redactedText.includes('Account is frozen'));
+  assert.ok(proseCheck.redactedText.includes('[REDACTED_EMAIL]'));
+  assert.ok(proseCheck.redactedText.includes('[REDACTED_PAN]'));
+  assert.ok(proseCheck.redactedText.includes('[REDACTED_SSN]'));
 });
 
 test('roundHalfEven and market formatting use banker rounding', () => {

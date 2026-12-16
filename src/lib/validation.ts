@@ -28,10 +28,10 @@ export const ALLOWED_SCREENSHOT_MIMES = [
 export const MAX_SCREENSHOT_BASE64_LENGTH = 5_600_000; // ~4MB decoded binary
 
 export function sanitizeText(value: string): string {
-  // Remove ASCII control chars except \n, \r, \t
+  // Remove ASCII control chars (except \n, \r, \t) and dangerous bidi/zero-width overrides while preserving ZWJ/ZWNJ
   return value
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-    .replace(/[\u202A-\u202E\u2066-\u2069\u200B-\u200F\uFEFF]/g, '')
+    .replace(/[\u202A-\u202E\u2066-\u2069\u200B\u200E\u200F\uFEFF]/g, '')
     .trim();
 }
 
@@ -144,7 +144,8 @@ export function parseImageDimensions(
       if (offset >= bytes.length) break;
       const marker = bytes[offset];
       offset += 1;
-      if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+      if (marker === 0xd9) break;
+      if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
         continue;
       }
       if (offset + 2 > bytes.length) break;
@@ -220,7 +221,8 @@ export function validateScreenshotStructure(
     return 'Uploaded file header does not match the declared PNG, JPEG, or WebP format.';
   }
 
-  const bytes = decodeBase64Prefix(base64Data);
+  const prefixBase64Chars = mimeType === 'image/jpeg' ? 1_400_000 : 88_000;
+  const bytes = decodeBase64Prefix(base64Data, prefixBase64Chars);
   if (!bytes) {
     return 'Screenshot data could not be decoded.';
   }

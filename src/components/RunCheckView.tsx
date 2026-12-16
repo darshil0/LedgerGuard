@@ -163,8 +163,15 @@ export function RunCheckView({
     reader.onload = () => {
       const result = typeof reader.result === 'string' ? reader.result : '';
       const commaIdx = result.indexOf(',');
-      if (commaIdx === -1) return;
-      const rawBase64 = result.slice(commaIdx + 1);
+      const rawBase64 = commaIdx === -1 ? '' : result.slice(commaIdx + 1).trim();
+      if (!rawBase64) {
+        setFieldErrors((prev) => ({
+          ...prev,
+          screenshotBase64: 'Uploaded screenshot could not be encoded cleanly. Select another PNG, JPEG, or WebP file.',
+        }));
+        event.target.value = '';
+        return;
+      }
       setScreenshotPreviewUrl(result);
       setScreenshotBase64(rawBase64);
       setScreenshotMimeType(file.type as 'image/png' | 'image/jpeg' | 'image/webp');
@@ -287,7 +294,7 @@ export function RunCheckView({
           <div>
             <p className="font-medium">Gemini API key not detected on server</p>
             <p className="mt-0.5 text-amber-800 dark:text-amber-300/90">
-              Configure <span className="font-mono">GEMINI_API_KEY</span> in Settings &gt; Secrets
+              Configure <span className="font-mono">GEMINI_API_KEY</span> in your server environment
               to execute live AI checks. Form validation and sample audit inspection remain active.
             </p>
           </div>

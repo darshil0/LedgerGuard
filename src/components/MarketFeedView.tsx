@@ -196,7 +196,9 @@ export function MarketFeedView({
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               {snapshot
-                ? `${liveSourceCount} of ${snapshot.sources.length} verified upstream feeds live · Captured ${formatUtcShort(snapshot.fetchedAt)}`
+                ? snapshot.stale
+                  ? `Showing cached snapshot from ${formatUtcShort(snapshot.fetchedAt)} while upstream feeds recover`
+                  : `${liveSourceCount} of ${snapshot.sources.length} verified upstream feeds live · Captured ${formatUtcShort(snapshot.fetchedAt)}`
                 : 'Connecting to Coinbase Spot, CoinGecko, ECB FX Reference, and U.S. Treasury Fiscal Data...'}
             </p>
           </div>
@@ -544,7 +546,7 @@ export function MarketFeedView({
           >
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Configure <span className="font-mono">GEMINI_API_KEY</span> in Settings &gt; Secrets
+              Configure <span className="font-mono">GEMINI_API_KEY</span> in your server environment
               to generate live search-grounded market intelligence briefs.
             </span>
           </div>

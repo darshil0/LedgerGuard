@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import type { GenerateContentResponse } from '@google/genai';
 import { formatQuoteValue, sanitizeGroundingSources } from '../src/lib/marketUtils.ts';
 import { sanitizeText } from '../src/lib/validation.ts';
@@ -11,21 +10,19 @@ import type {
   SeverityLevel,
 } from '../src/lib/types.ts';
 import {
-  GeminiConfigError,
-  GeminiResponseFormatError,
+  extractGeminiResponseText,
+  getAiClient,
   getGeminiErrorStatus,
-  isGeminiConfigured,
-} from './geminiQa.ts';
+  getGeminiModelName,
+  withGeminiRetry,
+} from './geminiClient.ts';
 import { summarizeSnapshotForPrompt } from './marketData.ts';
 
-const MODEL_NAME = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
-const GEMINI_REQUEST_TIMEOUT_MS = 45_000;
-
 const FOCUS_PROMPTS: Record<IntelligenceFocus, string> = {
-  all: 'Major US equity indices, FX volatility (EUR/USD, USD/JPY), Treasury rates, and crypto spot markets, and their immediate QA implications for brokerage, margin, and settlement screens.',
+  all: 'Major US equity indices, FX volatility (EUR/USD, USD/JPY), U.S. Treasury average debt interest rates, and crypto spot vs. aggregated index prices, with immediate QA implications for brokerage, margin, and settlement screens.',
   'order-execution': 'Current US equity and crypto order-book liquidity, tick-size/sub-penny sensitivity, and slippage risks affecting order tickets right now.',
   'fx-margin': 'Current FX market movements (EUR/USD, GBP/USD, USD/JPY, USD/CHF) and cross-currency pip/margin calculation risks for margin liquidation screens.',
-  'treasury-rates': 'Current US Treasury rates, Fed settlement/ACH banking windows, and fixed-income yield display precision risks.',
+  'treasury-rates': 'Current U.S. Treasury monthly average interest rates on outstanding debt, Fed settlement/ACH banking windows, and fixed-income yield display precision risks.',
 };
 
 const VALID_DOMAINS = new Set<ScreenCategory>([
@@ -83,44 +80,13 @@ function collectSnapshotSources(snapshot: LiveMarketSnapshot): GroundingSource[]
   return out;
 }
 
-async function withTransientRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    try {
-      return await fn();
-    } catch (error) {
-      lastError = error;
-      const status = getGeminiErrorStatus(error);
-      const isRetryable = status === 500 || status === 502 || status === 503 || status === 504;
-      if (!isRetryable || attempt === maxRetries) {
-        throw error;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 450 * Math.pow(2, attempt)));
-    }
-  }
-  throw lastError;
-}
-
 export async function generateGeminiIntelligence(
   focus: IntelligenceFocus,
-  snapshot: LiveMarketSnapshot
+  snapshot: LiveMarketSnapshot,
+  signal?: AbortSignal
 ): Promise<GeminiIntelligenceBrief> {
-  if (!isGeminiConfigured()) {
-    throw new GeminiConfigError(
-      'GEMINI_API_KEY is not configured. Add your key in Settings > Secrets to run live Gemini Intelligence.',
-      503
-    );
-  }
-
-  const ai = new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: {
-      timeout: GEMINI_REQUEST_TIMEOUT_MS,
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  const modelName = getGeminiModelName();
+  const ai = getAiClient();
 
   const snapshotContext = summarizeSnapshotForPrompt(snapshot);
   const promptBase = [
@@ -145,19 +111,27 @@ export async function generateGeminiIntelligence(
   let usedGoogleSearch = true;
 
   try {
-    response = await withTransientRetry(() =>
-      ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: `${promptBase}\nUse Google Search to incorporate current real-time market session context alongside the live API data.`,
-        config: {
-          abortSignal: AbortSignal.timeout(GEMINI_REQUEST_TIMEOUT_MS),
-          systemInstruction:
-            'You are a principal financial QA intelligence analyst. Ground all commentary in the provided live market API data and Google Search results. Return concise, accurate JSON.',
-          tools: [{ googleSearch: {} }],
-        },
-      })
+    response = await withGeminiRetry(
+      (attemptSignal) =>
+        ai.models.generateContent({
+          model: modelName,
+          contents: `${promptBase}\nUse Google Search to incorporate current real-time market session context alongside the live API data.`,
+          config: {
+            abortSignal: attemptSignal,
+            systemInstruction:
+              'You are a principal financial QA intelligence analyst. Ground all commentary in the provided live market API data and Google Search results. Return concise, accurate JSON.',
+            tools: [{ googleSearch: {} }],
+          },
+        }),
+      { externalSignal: signal }
     );
   } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.name === 'AbortError' || err.name === 'TimeoutError')
+    ) {
+      throw err;
+    }
     const status = getGeminiErrorStatus(err);
     const msg = err instanceof Error ? err.message : String(err);
     const isSearchToolUnsupportedOrQuota =
@@ -173,24 +147,23 @@ export async function generateGeminiIntelligence(
     // Fallback when Search Grounding quota or tool access is unavailable on this API key:
     // Still use live Gemini inference strictly grounded on the real-time fetched API snapshot.
     usedGoogleSearch = false;
-    response = await withTransientRetry(() =>
-      ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: promptBase,
-        config: {
-          abortSignal: AbortSignal.timeout(GEMINI_REQUEST_TIMEOUT_MS),
-          systemInstruction:
-            'You are a principal financial QA intelligence analyst. Ground all commentary strictly in the provided live market API quotes and spreads. Return concise JSON only.',
-          responseMimeType: 'application/json',
-        },
-      })
+    response = await withGeminiRetry(
+      (attemptSignal) =>
+        ai.models.generateContent({
+          model: modelName,
+          contents: promptBase,
+          config: {
+            abortSignal: attemptSignal,
+            systemInstruction:
+              'You are a principal financial QA intelligence analyst. Ground all commentary strictly in the provided live market API quotes and spreads. Return concise JSON only.',
+            responseMimeType: 'application/json',
+          },
+        }),
+      { externalSignal: signal }
     );
   }
 
-  const rawText = (response.text ?? '').trim();
-  if (!rawText) {
-    throw new GeminiResponseFormatError('Gemini Intelligence returned an empty response.');
-  }
+  const rawText = extractGeminiResponseText(response, 'Gemini Intelligence');
 
   const groundingMetadata = response.candidates?.[0]?.groundingMetadata;
   const searchSources = sanitizeGroundingSources(groundingMetadata?.groundingChunks);
@@ -225,7 +198,7 @@ export async function generateGeminiIntelligence(
     return {
       generatedAt: new Date().toISOString(),
       focus,
-      modelUsed: MODEL_NAME,
+      modelUsed: modelName,
       headline: (sanitizeText(String(parsed.headline || '')) || 'Live Financial Market & QA Risk Brief').slice(0, 140),
       marketSummary: (sanitizeText(String(parsed.marketSummary || '')) || sanitizeText(rawText)).slice(0, 900),
       qaWatchlist: watchlist,
@@ -242,7 +215,7 @@ export async function generateGeminiIntelligence(
   return {
     generatedAt: new Date().toISOString(),
     focus,
-    modelUsed: MODEL_NAME,
+    modelUsed: modelName,
     headline: 'Real-Time Market & Financial QA Intelligence Brief',
     marketSummary: `${sanitizeText(rawText).slice(0, 750)}${refNote}`,
     qaWatchlist: [],

@@ -8,7 +8,10 @@ import type {
 
 const CACHE_TTL_MS = 15_000;
 const MIN_FORCE_REFRESH_INTERVAL_MS = 5_000;
+const STALE_WHILE_ERROR_MS = 300_000;
 const MAX_COINGECKO_SPREAD_AGE_MS = 300_000;
+export const MAX_UPSTREAM_JSON_BYTES = 1_048_576; // 1 MB response cap
+
 let cachedSnapshot: { data: LiveMarketSnapshot; fetchedAtMs: number; expiresAt: number } | null = null;
 let inFlightSnapshotPromise: Promise<LiveMarketSnapshot> | null = null;
 
@@ -22,6 +25,48 @@ function sanitizeDateLabel(raw: unknown, fallback: string): string {
   const cleaned = raw.replace(/[\u0000-\u001F\u007F<>]/g, '').trim();
   if (!cleaned || cleaned.length > 40) return fallback;
   return cleaned;
+}
+
+async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+  const rawLength = res.headers.get('content-length');
+  if (rawLength !== null) {
+    const parsedLength = Number(rawLength);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      throw new Error(`Upstream JSON response exceeded ${maxBytes} byte cap.`);
+    }
+  }
+
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error(`Upstream JSON response exceeded ${maxBytes} byte cap.`);
+    }
+    return text;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    totalBytes += value.byteLength;
+    if (totalBytes > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`Upstream JSON response exceeded ${maxBytes} byte cap.`);
+    }
+    chunks.push(value);
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8').decode(combined);
 }
 
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 5500): Promise<{ data: T; latencyMs: number }> {
@@ -44,7 +89,8 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 5500): Promise<{
     throw new Error('Upstream response was not JSON');
   }
 
-  const data = (await res.json()) as T;
+  const rawText = await readBoundedText(res, MAX_UPSTREAM_JSON_BYTES);
+  const data = JSON.parse(rawText) as T;
   return { data, latencyMs: Math.max(1, Date.now() - started) };
 }
 
@@ -161,7 +207,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     error: cbSuccess > 0 ? undefined : cbError ?? 'No quotes returned',
   });
 
-  // 2. CoinGecko Market API
+  // 2. CoinGecko Market Index API
   if (cgRes.status === 'fulfilled') {
     const cgData = cgRes.value.data;
     const mapping: Array<{ id: string; symbol: string; decimals: number }> = [
@@ -182,14 +228,14 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         const ts = new Date(updatedAtMs).toISOString();
         quotes.push({
           id: `cg-${entry.id}`,
-          symbol: `${entry.symbol} (Ref)`,
+          symbol: `${entry.symbol} (Index)`,
           assetClass: 'Crypto',
           price: row.usd,
           decimals: entry.decimals,
           unitPrefix: '$',
           change24hPct:
             typeof row.usd_24h_change === 'number' ? roundHalfEven(row.usd_24h_change, 2) : null,
-          sourceName: 'CoinGecko API',
+          sourceName: 'CoinGecko Aggregated Index',
           sourceUrl: 'https://www.coingecko.com/',
           asOf: ts,
         });
@@ -197,7 +243,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     }
     sources.push({
       id: 'coingecko',
-      name: 'CoinGecko Market API',
+      name: 'CoinGecko Market API (Index)',
       status: cgCount > 0 ? 'live' : 'unavailable',
       latencyMs: cgRes.value.latencyMs,
       error: cgCount > 0 ? undefined : 'No quotes returned',
@@ -205,7 +251,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
   } else {
     sources.push({
       id: 'coingecko',
-      name: 'CoinGecko Market API',
+      name: 'CoinGecko Market API (Index)',
       status: 'unavailable',
       latencyMs: 0,
       error: cgRes.reason instanceof Error ? cgRes.reason.message : 'Request failed',
@@ -310,7 +356,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
           price: rate,
           decimals: 3,
           unitSuffix: '%',
-          sourceName: 'U.S. Treasury Avg. Rate',
+          sourceName: 'U.S. Treasury Avg. Debt Rate',
           sourceUrl: 'https://fiscaldata.treasury.gov/datasets/average-interest-rates-treasury-securities/',
           asOf: sanitizeDateLabel(row.record_date, fetchedAt),
         });
@@ -334,10 +380,17 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
   }
 
   if (quotes.length === 0) {
+    if (cachedSnapshot && now - cachedSnapshot.fetchedAtMs <= STALE_WHILE_ERROR_MS) {
+      return {
+        ...cachedSnapshot.data,
+        stale: true,
+        sources,
+      };
+    }
     throw new Error('All upstream market data feeds are currently unavailable.');
   }
 
-  // Cross-venue spreads (Coinbase vs CoinGecko) — only compare fresh quotes within MAX_COINGECKO_SPREAD_AGE_MS
+  // Spot vs. Aggregated Index spreads (Coinbase vs CoinGecko) — only compare fresh quotes within MAX_COINGECKO_SPREAD_AGE_MS
   const spreads: CrossVenueSpread[] = [];
   for (const symbol of ['BTC-USD', 'ETH-USD', 'SOL-USD']) {
     const cb = coinbasePrices[symbol];
@@ -347,9 +400,9 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       if (bps !== null) {
         spreads.push({
           symbol,
-          primarySource: 'Coinbase',
+          primarySource: 'Coinbase Spot',
           primaryPrice: cb,
-          secondarySource: 'CoinGecko',
+          secondarySource: 'CoinGecko Index',
           secondaryPrice: cg.price,
           spreadBps: bps,
         });
@@ -359,6 +412,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
 
   const snapshot: LiveMarketSnapshot = {
     fetchedAt,
+    stale: false,
     quotes,
     spreads,
     sources,
@@ -380,13 +434,13 @@ export function summarizeSnapshotForPrompt(snapshot: LiveMarketSnapshot): string
     .join('\n');
 
   const spreadLines = snapshot.spreads
-    .map((s) => `- ${s.symbol} cross-venue divergence (${s.primarySource} vs ${s.secondarySource}): ${s.spreadBps} bps`)
+    .map((s) => `- ${s.symbol} spot-vs-index divergence (${s.primarySource} vs ${s.secondarySource}): ${s.spreadBps} bps`)
     .join('\n');
 
   return [
     `Live Market Snapshot Captured At: ${snapshot.fetchedAt}`,
     quoteLines || 'No live quotes captured.',
-    spreadLines ? `\nCross-Venue Spreads:\n${spreadLines}` : '',
+    spreadLines ? `\nSpot vs. Index Spreads:\n${spreadLines}` : '',
   ]
     .filter(Boolean)
     .join('\n');

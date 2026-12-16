@@ -3,7 +3,7 @@ import {
   GeminiConfigError,
   GeminiResponseFormatError,
   getGeminiErrorStatus,
-} from './geminiQa.ts';
+} from './geminiClient.ts';
 import { sanitizeErrorForLog } from './logging.ts';
 
 export function sendGeminiErrorResponse(
@@ -21,6 +21,12 @@ export function sendGeminiErrorResponse(
 
   if (error instanceof GeminiResponseFormatError) {
     console.error(`[${context} ResponseFormat]`, sanitizeErrorForLog(error.message));
+    if (error.safetyBlocked) {
+      res.status(422).json({
+        error: 'Gemini withheld the response due to content safety rules. Remove sensitive or restricted phrasing and retry.',
+      });
+      return;
+    }
     res.status(502).json({
       error: 'Gemini returned an incomplete response. Please retry.',
     });
@@ -36,7 +42,7 @@ export function sendGeminiErrorResponse(
     (error.name === 'AbortError' || error.name === 'TimeoutError')
   ) {
     res.status(504).json({
-      error: 'Gemini verification request timed out. Please retry.',
+      error: 'Gemini verification request timed out or was cancelled. Please retry.',
     });
     return;
   }

@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security & Correctness Remediation
+- **Authentication, Session Revocation & Production Mode (`server/auth.ts`, `server.ts`, `package.json`, `src/components/AccessGate.tsx`)**:
+  - Closed unauthenticated first-run setup takeover by requiring a one-time server `setupToken` (`LEDGERGUARD_SETUP_TOKEN` or startup-logged token) on `POST /api/auth/setup`.
+  - Changed `readAuthConfig()` and `resolveSessionSecret()` to fail closed (`AuthConfigError`) when an environment password or session secret is explicitly set to a short or placeholder value.
+  - Switched `npm start` to run `node server.ts --production` (enforcing strict production `script-src`/`connect-src` CSP without dev middleware) and added server-side session `jti` revocation on `POST /api/auth/logout`.
+  - Switched login/setup password hashing to async `scrypt` so requests do not block the Node event loop, eliminated duplicate startup hashing, added workspace-wide secondary login throttling, IPv4-mapped IPv6 normalization in `rateLimit.ts`, and `Cross-Origin-Opener-Policy: same-origin-allow-popups`.
+- **CSV Injection, Privacy Redaction & Log Sanitization (`src/lib/reportExport.ts`, `src/lib/privacy.ts`, `server/logging.ts`)**:
+  - Closed the CSV negative-expression bypass so payloads like `-1+1` and `-2+3+cmd|...` are prefixed while pure negative numbers (`-100`, `-5.25`) remain unescaped; added `Source`, `Request ID`, `Input Hash`, and `Prompt Hash` columns to CSV exports.
+  - Updated `redactSensitiveText` to require digits in labelled account/routing identifiers (leaving prose such as `"Account: overdrawn state"` and `"Account is frozen"` intact) while also masking dot/NBSP PANs, spaced SSNs, email addresses, phone numbers, and API tokens.
+  - Extended `sanitizeErrorForLog` to redact JSON-formatted secrets and HTTP header tokens (`X-Api-Key`, `Authorization`, `Cookie`, `Set-Cookie`) alongside Bearer/query secrets.
+- **Static QA Semantics, Gemini Pipeline & Market Feed Resilience (`src/lib/qaEngine.ts`, `src/lib/validation.ts`, `server/geminiClient.ts`, `server/geminiQa.ts`, `server/geminiIntelligence.ts`, `server/marketData.ts`)**:
+  - Replaced whole-clause negation matching with directional per-term negation detection so valid specs such as `"Submit button is disabled after the first click"` and `"Fees displayed, never hidden"` pass accurately; aligned `computeDashboardMetrics` branch coverage with `calculateCoverageStats`.
+  - Preserved valid non-colliding model rule codes (`FIN-AI-*` fallback when missing or colliding with static rules), capped AI assertions at 6 per run, emitted full 64-character SHA-256 `inputHash`/`promptHash` values (with reproducible deterministic prompt hashes), propagated client `AbortSignal` cancellations through `withGeminiRetry`, and mapped safety-blocked responses to HTTP `422`.
+  - Capped upstream market JSON reads at `1 MB`, added 5-minute stale-while-error fallback snapshots (`stale: true`), clarified Treasury average debt rates and CoinGecko index labels, preserved ZWJ/ZWNJ Unicode joiners in `sanitizeText`, and increased JPEG metadata buffer scanning for large EXIF/ICC headers.
+- **Frontend Auth Recovery, Storage Safety & CI (`src/lib/api.ts`, `src/App.tsx`, `src/components/RunCheckView.tsx`, `.github/workflows/ci.yml`, `.editorconfig`, `.gitattributes`)**:
+  - Dispatched automatic `401` session-expiration recovery, cleared stored custom reports on sign-out, isolated `/api/health` checks from `marketError` and deduplicated them per session, and surfaced inline screenshot encoding errors in `RunCheckView`.
+  - Pinned Bun `1.4.5` in CI, enforced `bun run test:coverage` in CI alongside a live `node server.ts --production` HTTP smoke check, removed unused `experimentalDecorators`, and added `.editorconfig` and `.gitattributes` LF rules.
+
 ### Added
 - **Password-Gated Workspace (`server/auth.ts`, `src/components/AccessGate.tsx`)**:
   - Added a single-password access gate backed by HMAC-signed, 8-hour HttpOnly cookies with `scryptSync` + `timingSafeEqual` verification; HTTPS/production cookies use `SameSite=None; Secure; Partitioned` for AI Studio iframe support, while plain HTTP development cookies use `SameSite=Lax`.

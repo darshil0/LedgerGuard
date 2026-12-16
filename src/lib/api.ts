@@ -1,4 +1,19 @@
-export async function readJsonResponse<T>(response: Response): Promise<T> {
+export interface ReadJsonOptions {
+  skipUnauthorizedEvent?: boolean;
+}
+
+export async function readJsonResponse<T>(
+  response: Response,
+  options: ReadJsonOptions = {}
+): Promise<T> {
+  if (
+    response.status === 401 &&
+    !options.skipUnauthorizedEvent &&
+    typeof window !== 'undefined'
+  ) {
+    window.dispatchEvent(new CustomEvent('ledgerguard:unauthorized'));
+  }
+
   const contentType = response.headers.get('content-type') ?? '';
   const text = await response.text();
 

@@ -63,6 +63,7 @@ export function AccessGate({ children }: { children: ReactNode }) {
   const [authenticated, setAuthenticated] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
+  const [setupToken, setSetupToken] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -76,7 +77,9 @@ export function AccessGate({ children }: { children: ReactNode }) {
       const response = await fetch('/api/auth/session', {
         signal: AbortSignal.timeout(8_000),
       });
-      const data = await readJsonResponse<SessionResponse>(response);
+      const data = await readJsonResponse<SessionResponse>(response, {
+        skipUnauthorizedEvent: true,
+      });
       if (!response.ok) {
         throw new Error(data.error ?? 'Unable to verify workspace session.');
       }
@@ -99,6 +102,20 @@ export function AccessGate({ children }: { children: ReactNode }) {
     void checkSession();
   }, [checkSession]);
 
+  useEffect(() => {
+    function handleUnauthorized() {
+      setAuthenticated(false);
+      setConfigured(true);
+      setNeedsSetup(false);
+      setPassword('');
+      setConfirmPassword('');
+      setFormError('Your workspace session expired or was signed out. Please sign in again.');
+    }
+
+    window.addEventListener('ledgerguard:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('ledgerguard:unauthorized', handleUnauthorized);
+  }, []);
+
   const signOut = useCallback(async () => {
     try {
       await fetch('/api/auth/logout', {
@@ -107,9 +124,16 @@ export function AccessGate({ children }: { children: ReactNode }) {
         body: JSON.stringify({}),
       });
     } finally {
+      try {
+        window.localStorage.removeItem('ledgerguard_custom_reports_v2');
+        window.localStorage.removeItem('ledgerguard_custom_reports_v1');
+      } catch {
+        // Ignore storage access errors during sign-out cleanup
+      }
       setAuthenticated(false);
       setPassword('');
       setConfirmPassword('');
+      setSetupToken('');
       setFormError(null);
     }
   }, []);
@@ -118,6 +142,10 @@ export function AccessGate({ children }: { children: ReactNode }) {
     event.preventDefault();
     setFormError(null);
 
+    if (!setupToken.trim()) {
+      setFormError('Enter the one-time setup token from the server logs or environment.');
+      return;
+    }
     if (password.length < MIN_PASSWORD_LENGTH) {
       setFormError(`Access password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
       return;
@@ -132,9 +160,11 @@ export function AccessGate({ children }: { children: ReactNode }) {
       const response = await fetch('/api/auth/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ setupToken: setupToken.trim(), password }),
       });
-      const data = await readJsonResponse<SessionResponse>(response);
+      const data = await readJsonResponse<SessionResponse>(response, {
+        skipUnauthorizedEvent: true,
+      });
       if (!response.ok || !data.authenticated) {
         setFormError(data.error ?? 'Unable to initialize workspace access password.');
         return;
@@ -142,6 +172,7 @@ export function AccessGate({ children }: { children: ReactNode }) {
       setConfigured(true);
       setNeedsSetup(false);
       setAuthenticated(true);
+      setSetupToken('');
       setPassword('');
       setConfirmPassword('');
     } catch (error) {
@@ -169,7 +200,9 @@ export function AccessGate({ children }: { children: ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-      const data = await readJsonResponse<SessionResponse>(response);
+      const data = await readJsonResponse<SessionResponse>(response, {
+        skipUnauthorizedEvent: true,
+      });
       if (!response.ok || !data.authenticated) {
         setFormError(data.error ?? 'Sign-in failed. Check your access password.');
         return;
@@ -250,12 +283,13 @@ export function AccessGate({ children }: { children: ReactNode }) {
           <>
             <div>
               <h1 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                Set Workspace Access Password
+                Initialize Workspace Password
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                No environment access password is set yet. Create an initial workspace password
-                (minimum {MIN_PASSWORD_LENGTH} characters) to unlock this instance, or set{' '}
-                <span className="font-mono">LEDGERGUARD_ACCESS_PASSWORD</span> in Settings &gt; Secrets.
+                Enter the one-time setup token from the server logs (or{' '}
+                <span className="font-mono">LEDGERGUARD_SETUP_TOKEN</span>) and create an initial
+                workspace password, or configure{' '}
+                <span className="font-mono">LEDGERGUARD_ACCESS_PASSWORD</span> in your server environment.
               </p>
             </div>
 
@@ -270,6 +304,24 @@ export function AccessGate({ children }: { children: ReactNode }) {
             )}
 
             <form onSubmit={handleSetupSubmit} className="space-y-4" noValidate>
+              <div>
+                <label
+                  htmlFor="setup-token"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-200 mb-1.5"
+                >
+                  One-Time Setup Token
+                </label>
+                <input
+                  id="setup-token"
+                  type="text"
+                  value={setupToken}
+                  onChange={(e) => setSetupToken(e.target.value)}
+                  autoComplete="off"
+                  placeholder="Paste setup token from server logs"
+                  className="w-full min-h-10 px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
               <div>
                 <label
                   htmlFor="setup-password"

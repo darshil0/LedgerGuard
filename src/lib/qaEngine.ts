@@ -43,21 +43,47 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
   const specLower = spec.toLowerCase();
   const assertions: QaAssertion[] = [];
 
-  const hasNegationBefore = (text: string, terms: RegExp): boolean =>
-    text
-      .split(/[,.;!\n]/)
-      .some((clause) => {
-        const lower = clause
-          .toLowerCase()
-          .replace(/\bdisabled?\s+(?:while|during|until|when|on)\b/g, '');
-        return (
-          terms.test(lower) &&
-          /\b(no|not|never|without|lacks?|missing|omit(?:ted)?|disabled?)\b/.test(lower)
-        );
-      });
+  const NEGATION_PRECEDING_RE = /\b(?:no|not|never|without|lacks?|missing|omits?|omitted|absent)\b/i;
+  const DOUBLE_NEGATION_VERB_RE = /\b(?:no|not|never)\s+(?:hides?|omits?|conceals?|skips?)\s*$/i;
+  const SUFFIX_MISSING_RE = /^\s*(?:is|are|was|were)?\s*(?:missing|omitted|absent|unavailable|skipped)\b/i;
+  const SUFFIX_DISABLED_RE = /^\s*(?:modal|dialog|check|checks|key|keys|validation)?\s*(?:is|are|was|were)\s*disabled\b/i;
 
-  const mentionsPositive = (text: string, terms: RegExp): boolean =>
-    terms.test(text) && !hasNegationBefore(text, terms);
+  const isTermNegatedInClause = (clause: string, matchStart: number, matchText: string): boolean => {
+    const before = clause.slice(0, matchStart);
+    const wordsBefore = before.trim().split(/\s+/).filter(Boolean);
+    const recentBefore = wordsBefore.slice(-6).join(' ');
+
+    if (
+      recentBefore &&
+      NEGATION_PRECEDING_RE.test(recentBefore) &&
+      !DOUBLE_NEGATION_VERB_RE.test(recentBefore)
+    ) {
+      return true;
+    }
+
+    const after = clause.slice(matchStart + matchText.length, matchStart + matchText.length + 40);
+    if (SUFFIX_MISSING_RE.test(after)) {
+      return true;
+    }
+    if (!/^disable/i.test(matchText) && SUFFIX_DISABLED_RE.test(after)) {
+      return true;
+    }
+    return false;
+  };
+
+  const mentionsPositive = (text: string, terms: RegExp): boolean => {
+    const flags = terms.flags.includes('g') ? terms.flags : `${terms.flags}g`;
+    return text.split(/[,.;!\n]+/).some((clause) => {
+      const matcher = new RegExp(terms.source, flags);
+      let match: RegExpExecArray | null;
+      while ((match = matcher.exec(clause)) !== null) {
+        if (!isTermNegatedInClause(clause, match.index, match[0])) {
+          return true;
+        }
+      }
+      return false;
+    });
+  };
 
   if (req.suites.includes('precision')) {
     const usesUnsafeFloat =
@@ -66,9 +92,7 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
       /\bnumber\s*\*\s*\d+\.\d+/i.test(spec);
     const safeDecimalPattern =
       /\b(decimal|big\.?js|bignumber|bigint|cents|minorunits|bps|integer)\b/i;
-    const usesSafeDecimal =
-      mentionsPositive(spec, safeDecimalPattern) &&
-      !/\b(do\s+not|does\s+not|never|no)\s+(?:use\s+)?(?:decimal|bigint|minor\s*units|fixed\s*point)\b/i.test(spec);
+    const usesSafeDecimal = mentionsPositive(spec, safeDecimalPattern);
 
     assertions.push({
       id: 'static-prec-01',
@@ -224,14 +248,8 @@ export function computeDashboardMetrics(
 
   const meanDurationMs = totalReports > 0 ? Math.round(totalDuration / totalReports) : 0;
 
-  const averageBranchCoverage =
-    coverageModules.length > 0
-      ? Math.round(
-          (coverageModules.reduce((acc, mod) => acc + mod.branchCoverage, 0) /
-            coverageModules.length) *
-            10
-        ) / 10
-      : 0;
+  const covStats = calculateCoverageStats(coverageModules);
+  const averageBranchCoverage = covStats.avgBranchesRaw ?? covStats.avgBranches;
 
   return {
     totalReports,

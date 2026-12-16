@@ -64,22 +64,37 @@ function isValidStoredReport(item: unknown): item is QaReport {
     typeof r.executedAt === 'string' &&
     typeof r.summary === 'string' &&
     (r.source === 'sample' || r.source === 'gemini' || r.source === 'static' || r.source === 'mixed') &&
+    (r.modelUsed === undefined || typeof r.modelUsed === 'string') &&
+    (r.environment === undefined ||
+      r.environment === 'Staging' ||
+      r.environment === 'Production' ||
+      r.environment === 'Sandbox') &&
     Array.isArray(r.assertions) &&
     r.assertions.every(isValidStoredAssertion)
   );
 }
 
-function readStoredCustomReports(): QaReport[] {
-  if (typeof window === 'undefined') return [];
+interface StoredReportsLoadResult {
+  reports: QaReport[];
+  skippedCorrupt: number;
+}
+
+function readStoredCustomReports(): StoredReportsLoadResult {
+  if (typeof window === 'undefined') return { reports: [], skippedCorrupt: 0 };
   try {
     const raw =
       window.localStorage.getItem(CUSTOM_REPORTS_STORAGE_KEY) ??
       window.localStorage.getItem(LEGACY_CUSTOM_REPORTS_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) return { reports: [], skippedCorrupt: 0 };
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isValidStoredReport).slice(0, MAX_STORED_REPORTS).map((report) => ({
+    if (!Array.isArray(parsed)) return { reports: [], skippedCorrupt: 1 };
+    const valid = parsed.filter(isValidStoredReport);
+    const skippedCorrupt = parsed.length - valid.length;
+    const reports = valid.slice(0, MAX_STORED_REPORTS).map((report) => ({
       ...report,
+      modelUsed: typeof report.modelUsed === 'string' ? report.modelUsed : 'unknown',
+      environment: report.environment ?? 'Staging',
+      suitesRun: Array.isArray(report.suitesRun) ? report.suitesRun : [],
       targetRoute:
         typeof report.targetRoute === 'string' && isValidTargetRoute(report.targetRoute)
           ? report.targetRoute
@@ -94,9 +109,10 @@ function readStoredCustomReports(): QaReport[] {
           )
         : undefined,
     }));
+    return { reports, skippedCorrupt };
   } catch {
     console.error('Stored QA reports could not be read; ignoring invalid browser storage.');
-    return [];
+    return { reports: [], skippedCorrupt: 1 };
   }
 }
 
@@ -104,7 +120,8 @@ export default function App() {
   const { signOut } = useAuthentication();
   const [inWorkspace, setInWorkspace] = useState<boolean>(readInitialAutostart);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
-  const [customReports, setCustomReports] = useState<QaReport[]>(readStoredCustomReports);
+  const [initialStorageState] = useState<StoredReportsLoadResult>(() => readStoredCustomReports());
+  const [customReports, setCustomReports] = useState<QaReport[]>(initialStorageState.reports);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(
     SAMPLE_REPORTS[0]?.id ?? null
   );
@@ -124,8 +141,14 @@ export default function App() {
   const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
   const [runnerPrefill, setRunnerPrefill] = useState<QaRunnerPrefill | null>(null);
   const [ruleSearchTrigger, setRuleSearchTrigger] = useState<RuleSearchTrigger | null>(null);
-  const [storageNotice, setStorageNotice] = useState<string | null>(null);
+  const [storageNotice, setStorageNotice] = useState<string | null>(() =>
+    initialStorageState.skippedCorrupt > 0
+      ? `Skipped ${initialStorageState.skippedCorrupt} corrupt saved report(s) from browser storage.`
+      : null
+  );
   const marketRequestController = useRef<AbortController | null>(null);
+  const healthCheckStartedRef = useRef(false);
+  const hasUserMutatedReportsRef = useRef(false);
 
   useEffect(
     () => () => {
@@ -151,6 +174,9 @@ export default function App() {
   }, [isDark]);
 
   useEffect(() => {
+    if (!hasUserMutatedReportsRef.current && initialStorageState.skippedCorrupt > 0) {
+      return;
+    }
     try {
       let boundedReports = customReports.slice(0, MAX_STORED_REPORTS);
       let serialized = JSON.stringify(boundedReports);
@@ -163,16 +189,18 @@ export default function App() {
       }
       window.localStorage.setItem(CUSTOM_REPORTS_STORAGE_KEY, serialized);
       window.localStorage.removeItem(LEGACY_CUSTOM_REPORTS_STORAGE_KEY);
-      setStorageNotice(
-        boundedReports.length < customReports.length
-          ? `Only the newest ${boundedReports.length} reports fit within the browser storage limit.`
-          : null
-      );
+      if (boundedReports.length < customReports.length) {
+        setStorageNotice(
+          `Only the newest ${boundedReports.length} reports fit within the browser storage limit.`
+        );
+      } else if (hasUserMutatedReportsRef.current) {
+        setStorageNotice(null);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Browser storage failed.';
       setStorageNotice(`Reports could not be fully saved: ${message}`);
     }
-  }, [customReports]);
+  }, [customReports, initialStorageState.skippedCorrupt]);
 
   const fetchMarketSnapshot = useCallback(async (force = false) => {
     setIsLoadingMarket(true);
@@ -225,10 +253,11 @@ export default function App() {
 
   useEffect(() => {
     if (!inWorkspace) return;
-    if (!marketSnapshot) {
+    if (!marketSnapshot && !isLoadingMarket && !marketError) {
       void fetchMarketSnapshot(false);
     }
-    if (geminiConfigured === null) {
+    if (geminiConfigured === null && !healthCheckStartedRef.current) {
+      healthCheckStartedRef.current = true;
       fetch('/api/health', { signal: AbortSignal.timeout(5_000) })
         .then((res) => readJsonResponse<{ geminiConfigured?: boolean }>(res))
         .then((data) => {
@@ -237,10 +266,14 @@ export default function App() {
           }
         })
         .catch((error: unknown) => {
-          setMarketError(error instanceof Error ? error.message : 'Health check failed.');
+          healthCheckStartedRef.current = false;
+          console.warn(
+            'Health check failed:',
+            error instanceof Error ? error.message : 'Unknown error'
+          );
         });
     }
-  }, [inWorkspace, marketSnapshot, geminiConfigured, fetchMarketSnapshot]);
+  }, [inWorkspace, marketSnapshot, isLoadingMarket, marketError, geminiConfigured, fetchMarketSnapshot]);
 
   const allReports = useMemo(
     () => [...customReports, ...SAMPLE_REPORTS],
@@ -249,7 +282,8 @@ export default function App() {
   useEffect(() => {
     function syncReports(event: StorageEvent) {
       if (event.key === CUSTOM_REPORTS_STORAGE_KEY || event.key === null) {
-        setCustomReports(readStoredCustomReports());
+        const loaded = readStoredCustomReports();
+        setCustomReports(loaded.reports);
       }
     }
     window.addEventListener('storage', syncReports);
@@ -271,6 +305,7 @@ export default function App() {
   }
 
   function handleReportCreated(newReport: QaReport) {
+    hasUserMutatedReportsRef.current = true;
     setRuleSearchTrigger(null);
     setCustomReports((prev) => [newReport, ...prev].slice(0, MAX_STORED_REPORTS));
     setSelectedReportId(newReport.id);
@@ -278,10 +313,27 @@ export default function App() {
   }
 
   function handleDeleteCustomReport(reportId: string) {
+    hasUserMutatedReportsRef.current = true;
     setCustomReports((prev) => prev.filter((r) => r.id !== reportId));
     if (selectedReportId === reportId) {
       setSelectedReportId(SAMPLE_REPORTS[0]?.id ?? null);
     }
+  }
+
+  async function handleSignOut() {
+    hasUserMutatedReportsRef.current = true;
+    healthCheckStartedRef.current = false;
+    setCustomReports([]);
+    setMarketSnapshot(null);
+    setGeminiConfigured(null);
+    setStorageNotice(null);
+    try {
+      window.localStorage.removeItem(CUSTOM_REPORTS_STORAGE_KEY);
+      window.localStorage.removeItem(LEGACY_CUSTOM_REPORTS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    await signOut();
   }
 
   function handleFindRuleInReports(ruleCode: string) {
@@ -324,7 +376,7 @@ export default function App() {
           onSelectTab={setActiveTab}
           onToggleTheme={() => setIsDark((d) => !d)}
           onExitToLanding={() => setInWorkspace(false)}
-          onSignOut={() => void signOut()}
+          onSignOut={() => void handleSignOut()}
         >
           {storageNotice && (
             <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" role="status">

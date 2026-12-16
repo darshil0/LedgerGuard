@@ -1,9 +1,11 @@
 import type { QaReport } from './types.ts';
 
-const FORMULA_PREFIX_RE = /^\s*(?:[=+@]|-[^0-9.]|\t|\r)/;
+const FORMULA_PREFIX_RE = /^\s*[=+\-@\t\r]/;
+const PURE_NEGATIVE_NUMBER_RE = /^\s*-\d+(?:\.\d+)?\s*$/;
 
 export function escapeCsvCell(raw: string): string {
-  const safe = FORMULA_PREFIX_RE.test(raw) ? `'${raw}` : raw;
+  const isFormulaRisk = FORMULA_PREFIX_RE.test(raw) && !PURE_NEGATIVE_NUMBER_RE.test(raw);
+  const safe = isFormulaRisk ? `'${raw}` : raw;
   const escaped = safe.replace(/"/g, '""');
   return `"${escaped}"`;
 }
@@ -42,6 +44,10 @@ export function formatReportAsCsv(report: QaReport): string {
     'Executed At',
     'Overall Status',
     'Model Used',
+    'Source',
+    'Request ID',
+    'Input Hash',
+    'Prompt Hash',
     'Rule Code',
     'Assertion Title',
     'Suite',
@@ -63,6 +69,10 @@ export function formatReportAsCsv(report: QaReport): string {
           report.executedAt,
           report.status,
           report.modelUsed,
+          report.source,
+          report.requestId ?? '',
+          report.inputHash ?? '',
+          report.promptHash ?? '',
           a.ruleCode,
           a.title,
           a.suite,
@@ -82,6 +92,10 @@ export function formatReportAsCsv(report: QaReport): string {
             report.executedAt,
             report.status,
             report.modelUsed,
+            report.source,
+            report.requestId ?? '',
+            report.inputHash ?? '',
+            report.promptHash ?? '',
             '',
             '',
             '',

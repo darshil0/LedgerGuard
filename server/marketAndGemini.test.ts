@@ -7,6 +7,9 @@ import {
   GeminiConfigError,
   GeminiResponseFormatError,
   getGeminiErrorStatus,
+  normalizeGeminiAssertions,
+  resolveAiRuleCode,
+  sha256Hex,
 } from './geminiQa.ts';
 import {
   fetchLiveMarketSnapshot,
@@ -51,6 +54,14 @@ test('sendGeminiErrorResponse classifies errors by typed class and HTTP status r
   const fmtMock = createMockResponse();
   sendGeminiErrorResponse(fmtMock.res, new GeminiResponseFormatError('Empty body'), 'Test');
   assert.equal(fmtMock.getStatus(), 502);
+
+  const safetyMock = createMockResponse();
+  sendGeminiErrorResponse(
+    safetyMock.res,
+    new GeminiResponseFormatError('Blocked by SAFETY', { safetyBlocked: true, finishReason: 'SAFETY' }),
+    'Test'
+  );
+  assert.equal(safetyMock.getStatus(), 422);
 
   const timeoutErr = new Error('Signal timed out');
   timeoutErr.name = 'TimeoutError';
@@ -149,7 +160,7 @@ test('fetchLiveMarketSnapshot deduplicates Treasury rows, enforces spread freshn
     assert.ok(snapshot.spreads.some((s) => s.symbol === 'BTC-USD'));
     assert.equal(snapshot.spreads.some((s) => s.symbol === 'ETH-USD'), false);
 
-    assert.ok(summarizeSnapshotForPrompt(snapshot).includes('Cross-Venue Spreads'));
+    assert.ok(summarizeSnapshotForPrompt(snapshot).includes('Spot vs. Index Spreads'));
 
     // All-sources-unavailable must throw and NOT cache an empty snapshot
     resetMarketSnapshotCache();
@@ -164,3 +175,77 @@ test('fetchLiveMarketSnapshot deduplicates Treasury rows, enforces spread freshn
     globalThis.fetch = originalFetch;
   }
 });
+
+test('fetchLiveMarketSnapshot serves stale-while-error cache on transient outage after healthy capture', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+
+  try {
+    resetMarketSnapshotCache();
+    let fakeNow = 1_700_000_000_000;
+    Date.now = () => fakeNow;
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('coinbase.com')) {
+        return new Response(
+          JSON.stringify({ data: { amount: '95000.00', base: 'BTC', currency: 'USD' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const first = await fetchLiveMarketSnapshot(true);
+    assert.equal(first.stale, false);
+    assert.ok(first.quotes.length >= 1);
+
+    // Advance past 15s cache TTL (still within 5m stale-while-error window) and fail all feeds
+    fakeNow += 20_000;
+    globalThis.fetch = (async () => {
+      throw new Error('Upstream unavailable');
+    }) as typeof fetch;
+
+    const fallback = await fetchLiveMarketSnapshot(true);
+    assert.equal(fallback.stale, true);
+    assert.equal(fallback.quotes.length, first.quotes.length);
+  } finally {
+    Date.now = originalNow;
+    resetMarketSnapshotCache();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('geminiQa preserves valid non-colliding AI rule codes, caps at 6 assertions, and emits full SHA-256 hex', () => {
+  const used = new Set<string>();
+  assert.equal(resolveAiRuleCode('FIN-AI-CUSTOM-01', 0, used), 'FIN-AI-CUSTOM-01');
+  // Static rule codes must not collide
+  assert.equal(resolveAiRuleCode('FIN-PREC-001', 1, used), 'FIN-AI-102');
+
+  const normalized = normalizeGeminiAssertions(
+    {
+      assertions: Array.from({ length: 10 }, (_, idx) => ({
+        ruleCode: idx === 0 ? 'FIN-GRD-002' : `CUSTOM-${100 + idx}`,
+        title: `Rule ${idx}`,
+        suite: 'precision',
+        status: 'passed',
+        severity: 'low',
+        expected: 'E',
+        actual: 'A',
+        remediation: 'R',
+      })),
+    },
+    ['precision']
+  );
+  assert.equal(normalized.length, 6);
+  assert.equal(normalized[0].ruleCode, 'FIN-AI-101');
+  assert.equal(normalized[1].ruleCode, 'CUSTOM-101');
+
+  const digest = sha256Hex('deterministic-input');
+  assert.equal(digest.length, 64);
+  assert.match(digest, /^[a-f0-9]{64}$/);
+});
+

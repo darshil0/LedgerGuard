@@ -1,6 +1,7 @@
 import {
   createHmac,
   randomBytes,
+  scrypt,
   scryptSync,
   timingSafeEqual,
 } from 'node:crypto';
@@ -20,11 +21,19 @@ const PLACEHOLDER_SECRETS = new Set([
   'replace-with-at-least-32-random-characters',
 ]);
 
+export class AuthConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuthConfigError';
+  }
+}
+
 export interface AuthConfig {
   passwordSalt: Buffer;
   passwordHash: Buffer;
   sessionSecret: string;
   source: 'env' | 'setup';
+  revokedJtis: Map<string, number>;
 }
 
 let cachedFallbackSessionSecret: string | null = null;
@@ -36,13 +45,23 @@ function getOrCreateFallbackSessionSecret(): string {
   return cachedFallbackSessionSecret;
 }
 
+function scryptAsync(password: string, salt: Buffer, keylen: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(password, salt, keylen, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
+
 export function resolveSessionSecret(rawSecret = process.env.LEDGERGUARD_SESSION_SECRET): string {
   const trimmed = rawSecret?.trim();
-  if (
-    trimmed &&
-    trimmed.length >= MIN_SESSION_SECRET_LENGTH &&
-    !PLACEHOLDER_SECRETS.has(trimmed)
-  ) {
+  if (trimmed !== undefined && trimmed !== '') {
+    if (trimmed.length < MIN_SESSION_SECRET_LENGTH || PLACEHOLDER_SECRETS.has(trimmed)) {
+      throw new AuthConfigError(
+        `LEDGERGUARD_SESSION_SECRET must be at least ${MIN_SESSION_SECRET_LENGTH} characters and not a placeholder.`
+      );
+    }
     return trimmed;
   }
   return getOrCreateFallbackSessionSecret();
@@ -71,25 +90,54 @@ export function buildAuthConfigFromPassword(
     passwordHash,
     sessionSecret,
     source,
+    revokedJtis: new Map(),
+  };
+}
+
+export async function buildAuthConfigFromPasswordAsync(
+  password: string,
+  sessionSecret: string,
+  source: 'env' | 'setup' = 'setup'
+): Promise<AuthConfig> {
+  const passwordSalt = randomBytes(16);
+  const passwordHash = await scryptAsync(password, passwordSalt, 64);
+  return {
+    passwordSalt,
+    passwordHash,
+    sessionSecret,
+    source,
+    revokedJtis: new Map(),
   };
 }
 
 export function readAuthConfig(): AuthConfig | null {
   const rawPassword = process.env.LEDGERGUARD_ACCESS_PASSWORD?.trim();
-  if (!rawPassword || !isValidPasswordCandidate(rawPassword)) {
-    return null;
-  }
-
   const rawSecret = process.env.LEDGERGUARD_SESSION_SECRET?.trim();
-  if (rawSecret && !PLACEHOLDER_SECRETS.has(rawSecret) && rawSecret.length < MIN_SESSION_SECRET_LENGTH) {
-    return null;
+
+  // Fail closed if LEDGERGUARD_SESSION_SECRET is explicitly set to a weak/placeholder value
+  if (rawSecret !== undefined && rawSecret !== '') {
+    if (PLACEHOLDER_SECRETS.has(rawSecret) || rawSecret.length < MIN_SESSION_SECRET_LENGTH) {
+      throw new AuthConfigError(
+        `LEDGERGUARD_SESSION_SECRET must be at least ${MIN_SESSION_SECRET_LENGTH} non-placeholder characters.`
+      );
+    }
   }
 
-  const sessionSecret = resolveSessionSecret(rawSecret);
-  return buildAuthConfigFromPassword(rawPassword, sessionSecret, 'env');
+  // Fail closed if LEDGERGUARD_ACCESS_PASSWORD is explicitly set to a weak/placeholder value
+  if (rawPassword !== undefined && rawPassword !== '') {
+    if (!isValidPasswordCandidate(rawPassword)) {
+      throw new AuthConfigError(
+        `LEDGERGUARD_ACCESS_PASSWORD must be ${MIN_PASSWORD_LENGTH} to ${MAX_PASSWORD_LENGTH} non-placeholder characters.`
+      );
+    }
+    const sessionSecret = resolveSessionSecret(rawSecret);
+    return buildAuthConfigFromPassword(rawPassword, sessionSecret, 'env');
+  }
+
+  return null;
 }
 
-export function verifyAccessPassword(candidate: unknown, config: AuthConfig): boolean {
+export function verifyAccessPasswordSync(candidate: unknown, config: AuthConfig): boolean {
   if (typeof candidate !== 'string' || candidate.length === 0 || candidate.length > MAX_PASSWORD_LENGTH) {
     return false;
   }
@@ -98,6 +146,38 @@ export function verifyAccessPassword(candidate: unknown, config: AuthConfig): bo
     return false;
   }
   return timingSafeEqual(candidateHash, config.passwordHash);
+}
+
+export async function verifyAccessPassword(
+  candidate: unknown,
+  config: AuthConfig
+): Promise<boolean> {
+  if (typeof candidate !== 'string' || candidate.length === 0 || candidate.length > MAX_PASSWORD_LENGTH) {
+    return false;
+  }
+  const candidateHash = await scryptAsync(candidate, config.passwordSalt, 64);
+  if (candidateHash.length !== config.passwordHash.length) {
+    return false;
+  }
+  return timingSafeEqual(candidateHash, config.passwordHash);
+}
+
+export function generateSetupToken(): string {
+  const explicit = process.env.LEDGERGUARD_SETUP_TOKEN?.trim();
+  if (explicit && explicit.length >= 16) {
+    return explicit;
+  }
+  return randomBytes(24).toString('hex');
+}
+
+export function verifySetupToken(candidate: unknown, expected: string | null): boolean {
+  if (typeof candidate !== 'string' || !expected) return false;
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  const actualBuf = Buffer.from(trimmed, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(actualBuf, expectedBuf);
 }
 
 interface SessionPayload {
@@ -122,36 +202,64 @@ export function createSessionToken(sessionSecret: string, ttlMs = SESSION_TTL_MS
   return `${payloadB64}.${sig}`;
 }
 
-export function verifySessionToken(token: string, sessionSecret: string): boolean {
+export function inspectSessionToken(
+  token: string,
+  sessionSecret: string
+): { valid: boolean; jti?: string; exp?: number } {
   const dotIdx = token.indexOf('.');
   if (dotIdx <= 0 || dotIdx === token.length - 1) {
-    return false;
+    return { valid: false };
   }
   const payloadB64 = token.slice(0, dotIdx);
   const sigB64 = token.slice(dotIdx + 1);
   if (!payloadB64 || !sigB64 || sigB64.includes('.')) {
-    return false;
+    return { valid: false };
   }
 
   const expectedSig = signPayload(payloadB64, sessionSecret);
   const actualBuf = Buffer.from(sigB64, 'utf8');
   const expectedBuf = Buffer.from(expectedSig, 'utf8');
   if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) {
-    return false;
+    return { valid: false };
   }
 
   try {
     const parsed = JSON.parse(
       Buffer.from(payloadB64, 'base64url').toString('utf8')
     ) as Partial<SessionPayload>;
-    return (
+    const valid =
       typeof parsed.exp === 'number' &&
       Number.isFinite(parsed.exp) &&
       typeof parsed.iat === 'number' &&
-      Date.now() < parsed.exp
-    );
+      typeof parsed.jti === 'string' &&
+      parsed.jti.length > 0 &&
+      Date.now() < parsed.exp;
+    if (!valid) return { valid: false };
+    return { valid: true, jti: parsed.jti, exp: parsed.exp };
   } catch {
-    return false;
+    return { valid: false };
+  }
+}
+
+export function verifySessionToken(token: string, sessionSecret: string): boolean {
+  return inspectSessionToken(token, sessionSecret).valid;
+}
+
+export function revokeSessionFromRequest(req: Pick<Request, 'headers'>, config: AuthConfig): void {
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (!cookieToken) return;
+  const inspected = inspectSessionToken(cookieToken, config.sessionSecret);
+  if (!inspected.valid || !inspected.jti || !inspected.exp) return;
+
+  const now = Date.now();
+  config.revokedJtis.set(inspected.jti, inspected.exp);
+  if (config.revokedJtis.size > 500) {
+    for (const [jti, exp] of config.revokedJtis.entries()) {
+      if (exp <= now) {
+        config.revokedJtis.delete(jti);
+      }
+    }
   }
 }
 
@@ -179,10 +287,17 @@ export function hasValidSession(
 ): boolean {
   const cookies = parseCookieHeader(req.headers.cookie);
   const cookieToken = cookies[SESSION_COOKIE_NAME];
-  if (cookieToken && verifySessionToken(cookieToken, config.sessionSecret)) {
-    return true;
+  if (!cookieToken) return false;
+  const inspected = inspectSessionToken(cookieToken, config.sessionSecret);
+  if (!inspected.valid || !inspected.jti) return false;
+  const revokedExp = config.revokedJtis.get(inspected.jti);
+  if (revokedExp !== undefined) {
+    if (revokedExp > Date.now()) {
+      return false;
+    }
+    config.revokedJtis.delete(inspected.jti);
   }
-  return false;
+  return true;
 }
 
 function buildCookieString(
