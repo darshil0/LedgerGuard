@@ -107,8 +107,8 @@ All API responses enforce `Cache-Control: no-store` and attach a unique `X-Reque
 ```text
 .
 ├── .env.example                        # Template for auth, proxy, and Gemini environment
-├── .github/workflows/ci.yml            # Locked install, lint, test, and build checks
-├── bun.lock                            # Bun dependency lockfile
+├── .github/workflows/ci.yml            # Node 22 + Bun CI: frozen install, lint, test, build, and server entrypoint check
+├── bun.lock                            # Bun dependency lockfile (synced to ledgerguard)
 ├── CHANGELOG.md                        # Versioned release and change history
 ├── LICENSE                             # Project license
 ├── README.md                           # Project architecture, API, security, and usage docs

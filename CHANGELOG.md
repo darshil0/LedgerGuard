@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Bounded Client Requests and Local Report Storage**:
   - Added explicit cancellation and timeouts for QA, market refresh, and intelligence requests, and surfaced non-JSON proxy responses as actionable errors.
   - Added v1 report-storage migration, cross-tab reconciliation, a 100-report/2 MB limit, and visible storage failure notices.
-- **Automated CI Workflow (`.github/workflows/ci.yml`)**: Added frozen-lockfile install, TypeScript checking, tests, and production client build to pushes and pull requests.
+- **Automated CI Workflow (`.github/workflows/ci.yml`, `bun.lock`)**: Added Node.js 22 (`actions/setup-node@v4`) + Bun (`oven-sh/setup-bun@v2`) verification with read-only permissions, concurrency cancellation, manual `workflow_dispatch`, frozen-lockfile install (with `bun.lock` workspace name synced to `ledgerguard`), strict TypeScript checking, 29 unit/security tests, production client build, and Node.js `server.ts` entrypoint verification.
 - **Multi-Criteria Search & Filtering (`ReportsView`, `src/lib/qaEngine.ts`, `CoverageView`)**:
   - Added unified search across rule codes, screen names, target routes, assertion titles, expected/observed details, and remediation notes.
   - Added combinable filters for assertion status (`all`, `failed`, `warning`, `passed`), severity (`critical`, `high`, `medium`, `low`), financial domain category, and QA check suite (`filterReportsWithAssertions`, `flattenFilteredAssertions`).
