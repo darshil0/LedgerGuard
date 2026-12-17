@@ -14,6 +14,7 @@ LedgerGuard QA is an AI-powered financial verification dashboard for auditing tr
 - [Environment Variables](#environment-variables)
 - [Scripts & Verification](#scripts--verification)
 - [Additional Documentation](#additional-documentation)
+- [License](#license)
 
 ---
 
@@ -268,5 +269,12 @@ npm run clean
 
 ## Additional Documentation
 
-- **`CHANGELOG.md`**: Chronological history of features, UI updates, and security/reliability remediations.
-- **`walkthrough.md`**: Current Security Summary, verified safeguards, and verification traces across auth, rate limiting, prompt isolation, upload validation, and CSV export.
+- **[`CHANGELOG.md`](./CHANGELOG.md)**: Chronological history of features, UI updates, and security/reliability remediations.
+- **[`walkthrough.md`](./walkthrough.md)**: Current Security Summary, verified safeguards, and verification traces across auth, rate limiting, prompt isolation, upload validation, and CSV export.
+
+---
+
+## License
+
+Licensed under the [MIT License](./LICENSE).
+
