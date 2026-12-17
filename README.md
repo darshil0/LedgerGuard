@@ -106,13 +106,15 @@ All API responses enforce `Cache-Control: no-store` and attach a unique `X-Reque
 
 ```text
 .
+├── .editorconfig                       # Consistent UTF-8 and LF formatting rules
 ├── .env.example                        # Template for auth, proxy, and Gemini environment
-├── .github/workflows/ci.yml            # Node 22 + Bun CI: frozen install, lint, test, build, and server entrypoint check
+├── .gitattributes                      # LF line-ending normalization across OSes
+├── .github/workflows/ci.yml            # Node 22 + Bun 1.4.5 CI: frozen install, lint, coverage, build, prod smoke check
 ├── bun.lock                            # Bun dependency lockfile (synced to ledgerguard)
 ├── CHANGELOG.md                        # Versioned release and change history
 ├── LICENSE                             # Project license
 ├── README.md                           # Project architecture, API, security, and usage docs
-├── walkthrough.md                      # Historical baseline security notes
+├── walkthrough.md                      # Current Security Summary and PoC Verification walkthrough
 ├── index.html                          # HTML entry point, fonts, and page metadata
 ├── metadata.json                       # App manifest and server-side Gemini capability
 ├── package.json                        # Dependencies and npm/bun scripts
@@ -129,10 +131,11 @@ All API responses enforce `Cache-Control: no-store` and attach a unique `X-Reque
 │   ├── geminiIntelligence.ts           # Search-grounded market & QA intelligence brief generator
 │   ├── marketData.ts                   # Live upstream feeds with 1 MB response cap, caching, stale-while-error, coalescing
 │   ├── marketAndGemini.test.ts         # Tests for market feed resilience, spreads, rule codes, and structured error routing
-│   ├── rateLimit.ts                    # Sliding-window rate limiter and normalized IPv4/IPv6 client key extractor
+│   ├── rateLimit.ts                    # Sliding-window rate limiter (10k bucket cap) and normalized IPv4/IPv6 key extractor
 │   └── securityHeaders.test.ts         # Tests for headers, log redaction, setup token, JTI revocation, rate limits, auth
 └── src/
-    ├── App.tsx                         # Root state, bounded localStorage hydration, theme, manual/tab market fetch, routing
+    ├── assets/                         # Bundled static visual assets for the overview landing page
+    ├── App.tsx                         # Root state, strict localStorage hydration, theme, manual/tab market fetch, routing
     ├── index.css                       # Tailwind CSS v4 entry and custom dark-mode variant
     ├── main.tsx                        # React 19 entry point wrapped in AccessGate
     ├── components/
@@ -216,4 +219,4 @@ npm run clean
 ## Additional Documentation
 
 - **`CHANGELOG.md`**: Chronological history of features, UI updates, and security improvements.
-- **`walkthrough.md`**: Historical baseline security findings and verification notes; it is not a current full audit or validation report.
+- **`walkthrough.md`**: Current Security Summary, verified safeguards, dependency audit status, and PoC verification traces across auth, rate limiting, prompt isolation, upload validation, and CSV export.

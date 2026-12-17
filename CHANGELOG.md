@@ -36,7 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Password-Gated Workspace (`server/auth.ts`, `src/components/AccessGate.tsx`)**:
-  - Added a single-password access gate backed by HMAC-signed, 8-hour HttpOnly cookies with `scryptSync` + `timingSafeEqual` verification; HTTPS/production cookies use `SameSite=None; Secure; Partitioned` for AI Studio iframe support, while plain HTTP development cookies use `SameSite=Lax`.
+  - Added a single-password access gate backed by HMAC-signed, 8-hour HttpOnly cookies with async `scrypt` + `timingSafeEqual` verification; HTTPS/production cookies use `SameSite=None; Secure; Partitioned` for AI Studio iframe support, while plain HTTP development cookies use `SameSite=Lax`.
   - Added public session probe (`/api/auth/session`), first-run setup (`/api/auth/setup`), and same-origin login/logout endpoints, plus authentication and sign-in rate limiting on protected routes.
 - **Privacy, Provenance & Request Traceability**:
   - Added Luhn-validated card-number, SSN, and labelled account-identifier redaction before Gemini submission, plus request IDs and input/prompt hashes on AI-generated reports.
@@ -44,16 +44,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Bounded Client Requests and Local Report Storage**:
   - Added explicit cancellation and timeouts for QA, market refresh, and intelligence requests, and surfaced non-JSON proxy responses as actionable errors.
   - Added v1 report-storage migration, cross-tab reconciliation, a 100-report/2 MB limit, and visible storage failure notices.
-- **Automated CI Workflow (`.github/workflows/ci.yml`, `bun.lock`)**: Added Node.js 22 (`actions/setup-node@v4`) + Bun (`oven-sh/setup-bun@v2`) verification with read-only permissions, concurrency cancellation, manual `workflow_dispatch`, frozen-lockfile install (with `bun.lock` workspace name synced to `ledgerguard`), strict TypeScript checking, unit/security and Vitest suites (56 tests total), production client build, and Node.js `server.ts` entrypoint verification.
+- **Automated CI Workflow (`.github/workflows/ci.yml`, `bun.lock`)**: Added Node.js 22 (`actions/setup-node@v4`) + Bun `1.4.5` (`oven-sh/setup-bun@v2`) verification with read-only permissions, concurrency cancellation, manual `workflow_dispatch`, frozen-lockfile install (with `bun.lock` workspace name synced to `ledgerguard`), strict TypeScript checking, unit/security and Vitest coverage suites (63 tests total: 36 `node:test` + 27 Vitest), production client build, and live Node.js `server.ts --production` HTTP + strict CSP smoke check.
 - **Multi-Criteria Search & Filtering (`ReportsView`, `src/lib/qaEngine.ts`, `CoverageView`)**:
   - Added unified search across rule codes, screen names, target routes, assertion titles, expected/observed details, and remediation notes.
   - Added combinable filters for assertion status (`all`, `failed`, `warning`, `passed`), severity (`critical`, `high`, `medium`, `low`), financial domain category, and QA check suite (`filterReportsWithAssertions`, `flattenFilteredAssertions`).
   - Added **By Report** and cross-screen **All Findings** display modes plus deep-linking from `CoverageView` rule badges into `ReportsView`.
 - **Server Rate Limiting & Abuse Controls (`server/rateLimit.ts`, `server.ts`, `server/marketData.ts`)**:
-  - Added sliding-window rate limiters (`15/min` on AI endpoints, `60/min` on market snapshots) returning `429` and `Retry-After`.
+  - Added sliding-window rate limiters (`15/min` on AI endpoints, `60/min` on market snapshots, capped at `10,000` active buckets) returning `429` and `Retry-After`.
   - Added a 5-second force-refresh cooldown and single-flight request coalescing (`inFlightSnapshotPromise`) for upstream market fetches.
-  - Added `isSameOriginRequest` and `requireJsonAndSameOrigin` middleware (`403` cross-origin, `415` non-JSON) and strict `intelligenceRequestSchema` validation.
-- **Historical Security Notes (`walkthrough.md`)**: Recorded the original baseline review findings and verification traces; the document is explicitly marked as historical.
+  - Added `isSameOriginRequest` and `requireJsonAndSameOrigin` middleware (`403` cross-origin, `415` non-JSON) ordered ahead of rate limiters, plus strict `intelligenceRequestSchema` validation.
+- **Security Summary & PoC Walkthrough (`walkthrough.md`)**: Documented verified remediation details, `bun audit` clean status (`0` vulnerabilities across `318` packages), and step-by-step verification traces across authentication, rate limiting, privacy redaction, prompt isolation, and CSV escaping.
 - **Interactive Recharts Severity Visualization (`SeverityBreakdownChart`)**: Added an interactive Recharts breakdown of QA assertion failures and warnings by severity tier (**Critical**, **Warning**, **Info**) on the Overview dashboard (`OverviewView`), supporting Bar and Donut chart modes, custom theme-aware tooltips, clickable bars/slices/legend filters, and one-click drill-down to matching audit reports.
 - **Severity Aggregation Logic (`src/lib/qaEngine.ts`)**: Added `classifyAssertionSeverityTier` and `computeSeverityBreakdown` pure functions along with unit test coverage in `src/lib/qaEngine.test.ts`.
 - **Vitest Unit & Coverage Suite (`vitest.config.ts`, `src/lib/qaEngine.spec.ts`, `src/lib/marketUtils.spec.ts`)**: Added 27 Vitest unit tests with `@vitest/coverage-v8` thresholds covering `qaEngine.ts` (99.13% statements, 93.65% branches, 100% functions, 100% lines) and `marketUtils.ts` (100% statements/branches/functions/lines), integrated alongside 36 `node:test` integration/security tests (63 total tests) under `npm test`, `npm run test:unit`, and `npm run test:coverage`.
