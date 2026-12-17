@@ -7,10 +7,10 @@ const KEY_VALUE_SECRET_RE =
   /\b(secret|secretKey|clientSecret|password|passwd|token|access_token|refresh_token|id_token|api_key|apikey|sessionSecret)=([^\s&;'"]+)/gi;
 
 const JSON_SECRET_RE =
-  /("?(?:api_?key|secret|secretKey|clientSecret|password|passwd|token|access_token|refresh_token|id_token|sessionSecret|setup_?token|authorization|x-api-key|x-auth-token)"?\s*:\s*")([^"]+)(")/gi;
+  /("?(?:api_?key|secret|secretKey|clientSecret|password|passwd|token|access_token|refresh_token|id_token|sessionSecret|setup_?token|authorization|x-api-key|x-auth-token|x-goog-api-key)"?\s*:\s*")([^"]+)(")/gi;
 
 const HEADER_TOKEN_SECRET_RE =
-  /\b((?:Proxy-)?Authorization\s*:\s*(?:Basic|Digest|Token)\s+|(?:X-Api-Key|X-Auth-Token|Api-Key)\s*:\s*)([^\s,;"'\r\n]+)/gi;
+  /\b((?:Proxy-)?Authorization\s*:\s*(?:Basic|Digest|Token)\s+|(?:X-Api-Key|X-Auth-Token|X-Goog-Api-Key|Api-Key)\s*:\s*)([^\s,;"'\r\n]+)/gi;
 
 const COOKIE_HEADER_RE = /\b((?:Set-)?Cookie\s*:\s*)([^\r\n]+)/gi;
 

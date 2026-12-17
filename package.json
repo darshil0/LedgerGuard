@@ -7,13 +7,13 @@
   },
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "start": "node server.ts --production",
+    "dev": "tsx server.ts --dev",
+    "start": "node -e \"process.env.NODE_ENV='production'; import('./server.ts').then((m) => m.startServer()).catch((err) => { console.error(err); process.exit(1); })\"",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "node -e \"for (const p of ['dist', 'coverage']) require('node:fs').rmSync(p, { recursive: true, force: true })\"",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/lib/*.test.ts server/*.test.ts && vitest run",
+    "test": "vitest run",
     "test:unit": "vitest run",
     "test:coverage": "vitest run --coverage"
   },
@@ -27,6 +27,7 @@
     "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "react-is": "^19.0.1",
     "recharts": "^3.11.3",
     "vite": "^8.3.0",
     "zod": "^4.6.7"

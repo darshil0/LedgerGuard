@@ -5,13 +5,15 @@ import {
   scryptSync,
   timingSafeEqual,
 } from 'node:crypto';
+import { promisify } from 'node:util';
 import type { NextFunction, Request, Response } from 'express';
 
 export const SESSION_COOKIE_NAME = 'ledgerguard_session';
 export const MIN_PASSWORD_LENGTH = 16;
 export const MAX_PASSWORD_LENGTH = 128;
 export const MIN_SESSION_SECRET_LENGTH = 32;
-const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+export const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+export const SLIDING_REFRESH_THRESHOLD_MS = SESSION_TTL_MS / 2; // Refresh when <= 1 hour left
 
 const PLACEHOLDER_PASSWORDS = new Set([
   'replace-with-a-random-password-at-least-16-characters',
@@ -45,18 +47,19 @@ function getOrCreateFallbackSessionSecret(): string {
   return cachedFallbackSessionSecret;
 }
 
-function scryptAsync(password: string, salt: Buffer, keylen: number): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    scrypt(password, salt, keylen, (err, derivedKey) => {
-      if (err) reject(err);
-      else resolve(derivedKey);
-    });
-  });
+const scryptPromise = promisify(scrypt) as (
+  password: string | Buffer,
+  salt: string | Buffer,
+  keylen: number
+) => Promise<Buffer>;
+
+async function scryptAsync(password: string, salt: Buffer, keylen: number): Promise<Buffer> {
+  return scryptPromise(password, salt, keylen);
 }
 
 export function resolveSessionSecret(rawSecret = process.env.LEDGERGUARD_SESSION_SECRET): string {
-  const trimmed = rawSecret?.trim();
-  if (trimmed !== undefined && trimmed !== '') {
+  if (rawSecret !== undefined && rawSecret !== '') {
+    const trimmed = rawSecret.trim();
     if (trimmed.length < MIN_SESSION_SECRET_LENGTH || PLACEHOLDER_SECRETS.has(trimmed)) {
       throw new AuthConfigError(
         `LEDGERGUARD_SESSION_SECRET must be at least ${MIN_SESSION_SECRET_LENGTH} characters and not a placeholder.`
@@ -110,31 +113,45 @@ export async function buildAuthConfigFromPasswordAsync(
   };
 }
 
-export function readAuthConfig(): AuthConfig | null {
-  const rawPassword = process.env.LEDGERGUARD_ACCESS_PASSWORD?.trim();
-  const rawSecret = process.env.LEDGERGUARD_SESSION_SECRET?.trim();
+function validateEnvAuthInputs(): { password: string; sessionSecret: string } | null {
+  const rawPassword = process.env.LEDGERGUARD_ACCESS_PASSWORD;
+  const rawSecret = process.env.LEDGERGUARD_SESSION_SECRET;
 
-  // Fail closed if LEDGERGUARD_SESSION_SECRET is explicitly set to a weak/placeholder value
+  // Fail closed whenever LEDGERGUARD_SESSION_SECRET is set (even whitespace) to a weak/placeholder value
   if (rawSecret !== undefined && rawSecret !== '') {
-    if (PLACEHOLDER_SECRETS.has(rawSecret) || rawSecret.length < MIN_SESSION_SECRET_LENGTH) {
+    const trimmedSecret = rawSecret.trim();
+    if (PLACEHOLDER_SECRETS.has(trimmedSecret) || trimmedSecret.length < MIN_SESSION_SECRET_LENGTH) {
       throw new AuthConfigError(
         `LEDGERGUARD_SESSION_SECRET must be at least ${MIN_SESSION_SECRET_LENGTH} non-placeholder characters.`
       );
     }
   }
 
-  // Fail closed if LEDGERGUARD_ACCESS_PASSWORD is explicitly set to a weak/placeholder value
+  // Fail closed whenever LEDGERGUARD_ACCESS_PASSWORD is set (even whitespace) to a weak/placeholder value
   if (rawPassword !== undefined && rawPassword !== '') {
-    if (!isValidPasswordCandidate(rawPassword)) {
+    const candidate = rawPassword.trim();
+    if (!isValidPasswordCandidate(rawPassword) || !isValidPasswordCandidate(candidate)) {
       throw new AuthConfigError(
         `LEDGERGUARD_ACCESS_PASSWORD must be ${MIN_PASSWORD_LENGTH} to ${MAX_PASSWORD_LENGTH} non-placeholder characters.`
       );
     }
     const sessionSecret = resolveSessionSecret(rawSecret);
-    return buildAuthConfigFromPassword(rawPassword, sessionSecret, 'env');
+    return { password: candidate, sessionSecret };
   }
 
   return null;
+}
+
+export function readAuthConfig(): AuthConfig | null {
+  const validated = validateEnvAuthInputs();
+  if (!validated) return null;
+  return buildAuthConfigFromPassword(validated.password, validated.sessionSecret, 'env');
+}
+
+export async function readAuthConfigAsync(): Promise<AuthConfig | null> {
+  const validated = validateEnvAuthInputs();
+  if (!validated) return null;
+  return buildAuthConfigFromPasswordAsync(validated.password, validated.sessionSecret, 'env');
 }
 
 export function verifyAccessPasswordSync(candidate: unknown, config: AuthConfig): boolean {
@@ -281,23 +298,43 @@ export function parseCookieHeader(header: string | undefined): Record<string, st
   return out;
 }
 
+export function validateSessionWithRefresh(
+  req: Pick<Request, 'headers'>,
+  config: AuthConfig,
+  now = Date.now()
+): { valid: boolean; jti?: string; exp?: number; refreshedToken?: string } {
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (!cookieToken) return { valid: false };
+  const inspected = inspectSessionToken(cookieToken, config.sessionSecret);
+  if (!inspected.valid || !inspected.jti || !inspected.exp) return { valid: false };
+
+  const revokedExp = config.revokedJtis.get(inspected.jti);
+  if (revokedExp !== undefined) {
+    if (revokedExp > now) {
+      return { valid: false };
+    }
+    config.revokedJtis.delete(inspected.jti);
+  }
+
+  let refreshedToken: string | undefined;
+  if (inspected.exp - now <= SLIDING_REFRESH_THRESHOLD_MS) {
+    refreshedToken = createSessionToken(config.sessionSecret);
+  }
+
+  return {
+    valid: true,
+    jti: inspected.jti,
+    exp: inspected.exp,
+    refreshedToken,
+  };
+}
+
 export function hasValidSession(
   req: Pick<Request, 'headers'>,
   config: AuthConfig
 ): boolean {
-  const cookies = parseCookieHeader(req.headers.cookie);
-  const cookieToken = cookies[SESSION_COOKIE_NAME];
-  if (!cookieToken) return false;
-  const inspected = inspectSessionToken(cookieToken, config.sessionSecret);
-  if (!inspected.valid || !inspected.jti) return false;
-  const revokedExp = config.revokedJtis.get(inspected.jti);
-  if (revokedExp !== undefined) {
-    if (revokedExp > Date.now()) {
-      return false;
-    }
-    config.revokedJtis.delete(inspected.jti);
-  }
-  return true;
+  return validateSessionWithRefresh(req, config).valid;
 }
 
 function buildCookieString(
@@ -338,16 +375,29 @@ export function clearSessionCookie(
 }
 
 export function createAuthenticationMiddleware(
-  configOrGetter: AuthConfig | null | (() => AuthConfig | null)
+  configOrGetter: AuthConfig | null | (() => AuthConfig | null),
+  shouldSecureCookieFn?: (req: Request) => boolean
 ) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const config =
       typeof configOrGetter === 'function' ? configOrGetter() : configOrGetter;
 
-    if (!config || !hasValidSession(req, config)) {
+    if (!config) {
       res.setHeader('Cache-Control', 'no-store');
       res.status(401).json({ error: 'Authentication required.' });
       return;
+    }
+
+    const session = validateSessionWithRefresh(req, config);
+    if (!session.valid) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    if (session.refreshedToken) {
+      const useSecure = shouldSecureCookieFn ? shouldSecureCookieFn(req) : false;
+      setSessionCookie(res, session.refreshedToken, useSecure);
     }
 
     next();

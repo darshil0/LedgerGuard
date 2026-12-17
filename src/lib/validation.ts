@@ -229,6 +229,9 @@ export function validateScreenshotStructure(
 
   const dims = parseImageDimensions(bytes, mimeType);
   if (!dims || dims.width < 1 || dims.height < 1) {
+    if (mimeType === 'image/jpeg' && base64Data.length > prefixBase64Chars) {
+      return 'JPEG SOF dimension header exceeded the 1 MB metadata scan limit; strip excess EXIF/ICC metadata and retry.';
+    }
     return 'Uploaded image has corrupt or unreadable dimensions.';
   }
 
@@ -288,6 +291,7 @@ export const qaAnalysisRequestSchema = z
       .regex(/^[A-Za-z0-9+/=]+$/, 'Screenshot payload must be valid base64.')
       .optional(),
     screenshotMimeType: z.enum(ALLOWED_SCREENSHOT_MIMES).optional(),
+    screenshotRedactionConfirmed: z.boolean().optional(),
   })
   .superRefine((val, ctx) => {
     if (val.screenshotBase64 && !val.screenshotMimeType) {
@@ -302,6 +306,14 @@ export const qaAnalysisRequestSchema = z
         code: 'custom',
         path: ['screenshotBase64'],
         message: 'Screenshot data is missing.',
+      });
+    }
+    if (val.screenshotBase64 && val.screenshotRedactionConfirmed !== true) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['screenshotRedactionConfirmed'],
+        message:
+          'Confirm that the attached screenshot contains no unredacted payment card numbers, SSNs, or private customer account details.',
       });
     }
     if (val.screenshotBase64 && val.screenshotMimeType) {

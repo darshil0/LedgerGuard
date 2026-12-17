@@ -94,7 +94,7 @@ export function OverviewView({
             <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
               {marketSnapshot
                 ? marketSnapshot.stale
-                  ? `Cached snapshot (upstream recovering) · ${formatUtcShort(marketSnapshot.fetchedAt)}`
+                  ? `Cached snapshot (${marketSnapshot.staleAgeSeconds ?? 0}s old, upstream recovering) · ${formatUtcShort(marketSnapshot.fetchedAt)}`
                   : `${liveSourcesCount}/${marketSnapshot.sources.length} feeds live · ${formatUtcShort(marketSnapshot.fetchedAt)}`
                 : isLoadingMarket
                   ? 'Connecting to live feeds...'
@@ -240,12 +240,12 @@ export function OverviewView({
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Reference Branch Coverage</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Unweighted Branch Coverage (Illustrative)</p>
           <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
             {metrics.averageBranchCoverage.toFixed(1)}%
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            Illustrative baseline ({coverageModules.length} modules)
+            Sample unweighted avg ({coverageModules.length} modules)
           </p>
         </div>
 

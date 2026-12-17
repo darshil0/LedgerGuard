@@ -197,7 +197,7 @@ export function MarketFeedView({
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               {snapshot
                 ? snapshot.stale
-                  ? `Showing cached snapshot from ${formatUtcShort(snapshot.fetchedAt)} while upstream feeds recover`
+                  ? `Showing cached snapshot (${snapshot.staleAgeSeconds ?? 0}s old, captured ${formatUtcShort(snapshot.fetchedAt)}) while upstream feeds recover`
                   : `${liveSourceCount} of ${snapshot.sources.length} verified upstream feeds live · Captured ${formatUtcShort(snapshot.fetchedAt)}`
                 : 'Connecting to Coinbase Spot, CoinGecko, ECB FX Reference, and U.S. Treasury Fiscal Data...'}
             </p>
@@ -297,7 +297,7 @@ export function MarketFeedView({
                 Market Reference Quotes
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Live crypto spot (Coinbase &amp; CoinGecko), daily ECB FX reference rates, and U.S. Treasury monthly average debt interest rates
+                Live crypto spot (Coinbase &amp; CoinGecko), daily ECB FX reference rates, and avg. interest rate on outstanding Treasury debt (monthly)
               </p>
             </div>
             {snapshot && (
@@ -382,7 +382,7 @@ export function MarketFeedView({
                           )}
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                          {quote.asOf.length === 10 ? quote.asOf : formatUtcShort(quote.asOf)}
+                          {formatUtcShort(quote.asOf)}
                         </td>
                       </tr>
                     );

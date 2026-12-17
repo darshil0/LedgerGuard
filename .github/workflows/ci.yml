@@ -56,7 +56,7 @@ jobs:
           PORT=3119 \
           LEDGERGUARD_ACCESS_PASSWORD="ci-test-password-at-least-16-chars" \
           LEDGERGUARD_SESSION_SECRET="ci-test-session-secret-at-least-32-chars-long" \
-          node server.ts --production &
+          npm start &
           SERVER_PID=$!
           trap "kill $SERVER_PID 2>/dev/null || true" EXIT
 
@@ -72,8 +72,9 @@ jobs:
               const pageRes = await fetch('http://127.0.0.1:3119/');
               if (pageRes.status !== 200) throw new Error('Expected 200 on /, got ' + pageRes.status);
               const csp = pageRes.headers.get('content-security-policy') || '';
-              if (csp.includes('unsafe-inline') && csp.includes(\"script-src 'self' 'unsafe-inline'\")) {
-                throw new Error('Production CSP leaked unsafe-inline script-src: ' + csp);
+              const scriptDirective = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith('script-src')) || '';
+              if (!scriptDirective || scriptDirective.includes('unsafe-inline')) {
+                throw new Error('Production CSP script-src leaked unsafe-inline: ' + scriptDirective);
               }
               if (csp.includes('ws:')) {
                 throw new Error('Production CSP leaked ws: connect-src: ' + csp);

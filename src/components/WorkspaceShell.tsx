@@ -20,6 +20,8 @@ interface WorkspaceShellProps {
   activeTab: WorkspaceTab;
   reportCount: number;
   isDark: boolean;
+  clearReportsOnSignOut?: boolean;
+  onToggleClearReportsOnSignOut?: (clear: boolean) => void;
   onSelectTab: (tab: WorkspaceTab) => void;
   onToggleTheme: () => void;
   onExitToLanding: () => void;
@@ -39,6 +41,8 @@ export function WorkspaceShell({
   activeTab,
   reportCount,
   isDark,
+  clearReportsOnSignOut = true,
+  onToggleClearReportsOnSignOut,
   onSelectTab,
   onToggleTheme,
   onExitToLanding,
@@ -121,25 +125,38 @@ export function WorkspaceShell({
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={onExitToLanding}
-            className="text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 rounded"
-          >
-            Back to Overview Site
-          </button>
-          {onSignOut && (
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 space-y-2.5">
+          {onSignOut && onToggleClearReportsOnSignOut && (
+            <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={clearReportsOnSignOut}
+                onChange={(e) => onToggleClearReportsOnSignOut(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-700 text-blue-600 focus:ring-blue-500"
+              />
+              <span>Clear local reports on sign out</span>
+            </label>
+          )}
+          <div className="flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={onSignOut}
-              aria-label="Sign out of workspace"
-              className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 rounded"
+              onClick={onExitToLanding}
+              className="text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 rounded"
             >
-              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Sign Out</span>
+              Back to Overview Site
             </button>
-          )}
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                aria-label="Sign out of workspace"
+                className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 rounded"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Sign Out</span>
+              </button>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -201,7 +218,18 @@ export function WorkspaceShell({
               })}
             </nav>
 
-            <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-1">
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              {onSignOut && onToggleClearReportsOnSignOut && (
+                <label className="flex items-center gap-2 px-3 py-1 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={clearReportsOnSignOut}
+                    onChange={(e) => onToggleClearReportsOnSignOut(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-700 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>Clear local reports on sign out</span>
+                </label>
+              )}
               <button
                 type="button"
                 onClick={() => {

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import {
   buildExportFilename,
@@ -24,6 +24,7 @@ test('escapeCsvCell neutralizes spreadsheet formula prefixes while keeping signe
   assert.equal(escapeCsvCell('\t+SUM(A1:A2)'), '"\'\t+SUM(A1:A2)"');
   assert.equal(escapeCsvCell('+SUM(A1:A2)'), '"\'+SUM(A1:A2)"');
   assert.equal(escapeCsvCell('-100'), '"-100"');
+  assert.equal(escapeCsvCell(' -100'), '"\' -100"');
   assert.equal(escapeCsvCell('-5.25'), '"-5.25"');
   assert.equal(escapeCsvCell("-2+3+cmd|' /C calc'!A0"), '"\'-2+3+cmd|\' /C calc\'!A0"');
   assert.equal(escapeCsvCell('-1+1'), '"\'-1+1"');

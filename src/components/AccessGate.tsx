@@ -16,11 +16,12 @@ import {
   Shield,
 } from 'lucide-react';
 import { readJsonResponse } from '../lib/api.ts';
+import { clearStoredCustomReports } from '../lib/reportStorage.ts';
 
 interface AuthContextValue {
   configured: boolean;
   authenticated: boolean;
-  signOut: () => Promise<void>;
+  signOut: (clearReports?: boolean) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue>({
@@ -35,7 +36,6 @@ export function useAuthentication(): AuthContextValue {
 
 interface SessionResponse {
   configured?: boolean;
-  needsSetup?: boolean;
   authenticated?: boolean;
   error?: string;
 }
@@ -85,7 +85,7 @@ export function AccessGate({ children }: { children: ReactNode }) {
         throw new Error(data.error ?? 'Unable to verify workspace session.');
       }
       setConfigured(Boolean(data.configured));
-      setNeedsSetup(Boolean(data.needsSetup ?? !data.configured));
+      setNeedsSetup(!data.configured);
       setAuthenticated(Boolean(data.authenticated));
     } catch (error) {
       setSessionError(
@@ -121,8 +121,8 @@ export function AccessGate({ children }: { children: ReactNode }) {
         .then((data) => {
           if (!data) return;
           setConfigured(Boolean(data.configured));
-          setNeedsSetup(Boolean(data.needsSetup ?? !data.configured));
-          if (data.needsSetup) {
+          setNeedsSetup(!data.configured);
+          if (!data.configured) {
             setFormError(null);
           }
         })
@@ -135,7 +135,7 @@ export function AccessGate({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('ledgerguard:unauthorized', handleUnauthorized);
   }, []);
 
-  const signOut = useCallback(async () => {
+  const signOut = useCallback(async (clearReports = true) => {
     try {
       await fetch('/api/auth/logout', {
         method: 'POST',
@@ -143,11 +143,8 @@ export function AccessGate({ children }: { children: ReactNode }) {
         body: JSON.stringify({}),
       });
     } finally {
-      try {
-        window.localStorage.removeItem('ledgerguard_custom_reports_v2');
-        window.localStorage.removeItem('ledgerguard_custom_reports_v1');
-      } catch {
-        // Ignore storage access errors during sign-out cleanup
+      if (clearReports !== false) {
+        clearStoredCustomReports();
       }
       setAuthenticated(false);
       setPassword('');

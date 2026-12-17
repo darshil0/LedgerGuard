@@ -92,3 +92,111 @@ export function createRateLimitMiddleware(options: RateLimiterOptions) {
     next();
   };
 }
+
+interface BackoffState {
+  failures: number;
+  blockedUntil: number;
+  lastFailureAt: number;
+}
+
+export class LoginBackoffTracker {
+  private readonly perIp = new Map<string, BackoffState>();
+  private globalState: BackoffState = { failures: 0, blockedUntil: 0, lastFailureAt: 0 };
+  private readonly ipFreeAttempts: number;
+  private readonly globalFreeAttempts: number;
+  private readonly baseDelayMs: number;
+  private readonly maxIpDelayMs: number;
+  private readonly maxGlobalDelayMs: number;
+  private readonly resetWindowMs: number;
+
+  constructor(options?: {
+    ipFreeAttempts?: number;
+    globalFreeAttempts?: number;
+    baseDelayMs?: number;
+    maxIpDelayMs?: number;
+    maxGlobalDelayMs?: number;
+    resetWindowMs?: number;
+  }) {
+    this.ipFreeAttempts = options?.ipFreeAttempts ?? 3;
+    this.globalFreeAttempts = options?.globalFreeAttempts ?? 12;
+    this.baseDelayMs = options?.baseDelayMs ?? 2_000;
+    this.maxIpDelayMs = options?.maxIpDelayMs ?? 15 * 60_000;
+    this.maxGlobalDelayMs = options?.maxGlobalDelayMs ?? 5 * 60_000;
+    this.resetWindowMs = options?.resetWindowMs ?? 15 * 60_000;
+  }
+
+  check(ip: string, now = Date.now()): { allowed: boolean; retryAfterSeconds: number } {
+    const ipState = this.perIp.get(ip);
+    const ipRemaining = ipState ? ipState.blockedUntil - now : 0;
+    const globalRemaining = this.globalState.blockedUntil - now;
+    const maxRemaining = Math.max(ipRemaining, globalRemaining);
+
+    if (maxRemaining > 0) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Math.ceil(maxRemaining / 1000)),
+      };
+    }
+
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  recordFailure(ip: string, now = Date.now()): void {
+    const existingIp = this.perIp.get(ip);
+    const ipFailures =
+      existingIp && now - existingIp.lastFailureAt <= this.resetWindowMs
+        ? existingIp.failures + 1
+        : 1;
+    let ipBlockedUntil = 0;
+    if (ipFailures > this.ipFreeAttempts) {
+      const exponent = Math.min(12, ipFailures - this.ipFreeAttempts - 1);
+      const delayMs = Math.min(this.maxIpDelayMs, this.baseDelayMs * Math.pow(2, exponent));
+      ipBlockedUntil = now + delayMs;
+    }
+    this.perIp.set(ip, {
+      failures: ipFailures,
+      blockedUntil: ipBlockedUntil,
+      lastFailureAt: now,
+    });
+
+    const globalFailures =
+      now - this.globalState.lastFailureAt <= this.resetWindowMs
+        ? this.globalState.failures + 1
+        : 1;
+    let globalBlockedUntil = 0;
+    if (globalFailures > this.globalFreeAttempts) {
+      const exponent = Math.min(10, globalFailures - this.globalFreeAttempts - 1);
+      const delayMs = Math.min(this.maxGlobalDelayMs, this.baseDelayMs * Math.pow(2, exponent));
+      globalBlockedUntil = now + delayMs;
+    }
+    this.globalState = {
+      failures: globalFailures,
+      blockedUntil: globalBlockedUntil,
+      lastFailureAt: now,
+    };
+
+    if (this.perIp.size > 2000) {
+      for (const [key, state] of this.perIp.entries()) {
+        if (now - state.lastFailureAt > this.resetWindowMs && state.blockedUntil <= now) {
+          this.perIp.delete(key);
+        }
+      }
+      while (this.perIp.size > 10_000) {
+        const oldestKey = this.perIp.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.perIp.delete(oldestKey);
+      }
+    }
+  }
+
+  recordSuccess(ip: string): void {
+    this.perIp.delete(ip);
+    if (this.globalState.failures > 0) {
+      this.globalState = {
+        failures: Math.max(0, this.globalState.failures - 1),
+        blockedUntil: 0,
+        lastFailureAt: this.globalState.lastFailureAt,
+      };
+    }
+  }
+}

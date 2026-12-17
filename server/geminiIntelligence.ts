@@ -165,7 +165,7 @@ export async function generateGeminiIntelligence(
             responseMimeType: 'application/json',
           },
         }),
-      { externalSignal: signal }
+      { externalSignal: signal, retry429: true }
     );
   }
 

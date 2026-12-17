@@ -45,7 +45,7 @@ export interface MarketFeedSourceStatus {
   error?: string;
 }
 
-export interface CrossVenueSpread {
+export interface CrossSourceSpread {
   symbol: string;
   primarySource: string;
   primaryPrice: number;
@@ -54,11 +54,14 @@ export interface CrossVenueSpread {
   spreadBps: number;
 }
 
+export type CrossVenueSpread = CrossSourceSpread;
+
 export interface LiveMarketSnapshot {
   fetchedAt: string;
   stale?: boolean;
+  staleAgeSeconds?: number;
   quotes: MarketQuote[];
-  spreads: CrossVenueSpread[];
+  spreads: CrossSourceSpread[];
   sources: MarketFeedSourceStatus[];
 }
 
@@ -140,6 +143,7 @@ export interface QaAnalysisRequest {
   includeLiveMarketContext?: boolean;
   screenshotBase64?: string;
   screenshotMimeType?: 'image/png' | 'image/jpeg' | 'image/webp';
+  screenshotRedactionConfirmed?: boolean;
 }
 
 export interface CoverageInvariant {

@@ -68,6 +68,9 @@ export function getAiClient(): GoogleGenAI {
   });
 }
 
+export const GEMINI_TOTAL_REQUEST_DEADLINE_MS = 55_000;
+const RETRY_429_DELAYS_MS = [2_000, 5_000];
+
 export async function validateGeminiModelAtStartup(): Promise<void> {
   const modelName = getGeminiModelName();
   if (!VALID_MODEL_ID_RE.test(modelName)) {
@@ -76,6 +79,8 @@ export async function validateGeminiModelAtStartup(): Promise<void> {
       500
     );
   }
+
+  console.info(`[Gemini Startup] Using model "${modelName}".`);
 
   if (!isGeminiConfigured()) {
     return;
@@ -90,7 +95,7 @@ export async function validateGeminiModelAtStartup(): Promise<void> {
   } catch (error) {
     const status = getGeminiErrorStatus(error);
     const msg = error instanceof Error ? error.message : String(error);
-    if (status === 404 && process.env.STRICT_GEMINI_MODEL_CHECK === 'true') {
+    if (status === 404 && process.env.STRICT_GEMINI_MODEL_CHECK !== 'false') {
       throw new GeminiConfigError(
         `Configured GEMINI_MODEL "${modelName}" was not found on the Gemini API.`,
         503
@@ -135,10 +140,19 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
 
 export async function withGeminiRetry<T>(
   fn: (signal: AbortSignal) => Promise<T>,
-  options: { maxRetries?: number; externalSignal?: AbortSignal; retry429?: boolean } = {}
+  options: {
+    maxRetries?: number;
+    externalSignal?: AbortSignal;
+    retry429?: boolean;
+    totalDeadlineMs?: number;
+    sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  } = {}
 ): Promise<T> {
   const maxRetries = options.maxRetries ?? 2;
   const retry429 = options.retry429 ?? false;
+  const totalDeadlineMs = options.totalDeadlineMs ?? GEMINI_TOTAL_REQUEST_DEADLINE_MS;
+  const deadlineAt = Date.now() + totalDeadlineMs;
+  const sleep = options.sleepFn ?? sleepWithSignal;
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
@@ -148,8 +162,13 @@ export async function withGeminiRetry<T>(
         : new DOMException('Request aborted by client', 'AbortError');
     }
 
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
+      throw new DOMException('Gemini request exceeded total deadline.', 'TimeoutError');
+    }
+
     const attemptSignal = composeTimeoutAndAbortSignal(
-      GEMINI_REQUEST_TIMEOUT_MS,
+      Math.min(GEMINI_REQUEST_TIMEOUT_MS, remainingMs),
       options.externalSignal
     );
 
@@ -172,9 +191,15 @@ export async function withGeminiRetry<T>(
         throw error;
       }
 
-      const baseDelay = status === 429 ? 2500 : 500;
-      const delayMs = baseDelay * Math.pow(2, attempt);
-      await sleepWithSignal(delayMs, options.externalSignal);
+      const delayMs =
+        status === 429
+          ? RETRY_429_DELAYS_MS[Math.min(attempt, RETRY_429_DELAYS_MS.length - 1)]
+          : 500 * Math.pow(2, attempt);
+      const remainingAfterError = deadlineAt - Date.now();
+      if (remainingAfterError <= delayMs) {
+        throw error;
+      }
+      await sleep(delayMs, options.externalSignal);
     }
   }
 
@@ -187,13 +212,33 @@ export function extractGeminiResponseText(
   response: GenerateContentResponse,
   contextLabel: string
 ): string {
+  const promptBlockReason = response.promptFeedback?.blockReason;
+  if (promptBlockReason) {
+    throw new GeminiResponseFormatError(
+      `${contextLabel} prompt was blocked by safety policy (${String(promptBlockReason)}).`,
+      { safetyBlocked: true, finishReason: String(promptBlockReason) }
+    );
+  }
+
   const finishReason = response.candidates?.[0]?.finishReason;
   const text = (response.text ?? '').trim();
   if (!text) {
     if (finishReason && SAFETY_FINISH_REASONS.has(String(finishReason))) {
       throw new GeminiResponseFormatError(
-        `${contextLabel} response was blocked by safety policy (${finishReason}).`,
+        `${contextLabel} response was blocked by safety policy (${String(finishReason)}).`,
         { safetyBlocked: true, finishReason: String(finishReason) }
+      );
+    }
+    if (String(finishReason) === 'MAX_TOKENS') {
+      throw new GeminiResponseFormatError(
+        `${contextLabel} response was truncated at MAX_TOKENS before returning output.`,
+        { finishReason: 'MAX_TOKENS' }
+      );
+    }
+    if (finishReason && String(finishReason) !== 'STOP') {
+      throw new GeminiResponseFormatError(
+        `${contextLabel} returned no content (finishReason: ${String(finishReason)}).`,
+        { finishReason: String(finishReason) }
       );
     }
     throw new GeminiResponseFormatError(`${contextLabel} returned an empty response.`, {

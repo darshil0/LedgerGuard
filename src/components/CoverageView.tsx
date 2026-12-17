@@ -66,14 +66,14 @@ export function CoverageView({ modules, onFindRuleInReports }: CoverageViewProps
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Weighted Branch Coverage</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Weighted Branch Coverage (Illustrative)</p>
           <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
             {stats.avgBranchesRaw !== null ? `${stats.avgBranchesRaw.toFixed(1)}%` : 'N/A'}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {stats.avgBranchesRaw !== null
               ? 'Target release gate: 85.0%'
-              : `Unweighted sample avg: ${stats.avgBranches.toFixed(1)}% (gate 85%)`}
+              : `Unweighted Branch Coverage (Illustrative): ${stats.avgBranches.toFixed(1)}%`}
           </p>
         </div>
 

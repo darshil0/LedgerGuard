@@ -218,11 +218,12 @@ export function RunCheckView({
       includeLiveMarketContext,
       screenshotBase64,
       screenshotMimeType,
+      screenshotRedactionConfirmed: screenshotBase64 ? screenshotRedactionConfirmed : undefined,
     };
 
     if (screenshotBase64 && !screenshotRedactionConfirmed) {
       setFieldErrors({
-        screenshotRedaction:
+        screenshotRedactionConfirmed:
           'Confirm that the attached screenshot has sensitive card, SSN, and account details masked before submitting.',
       });
       setSubmitError('Confirm screenshot privacy redaction before submitting.');
@@ -571,16 +572,23 @@ export function RunCheckView({
                   <input
                     type="checkbox"
                     checked={screenshotRedactionConfirmed}
-                    aria-invalid={Boolean(fieldErrors.screenshotRedaction)}
+                    aria-invalid={Boolean(
+                      fieldErrors.screenshotRedactionConfirmed || fieldErrors.screenshotRedaction
+                    )}
                     aria-describedby={
-                      fieldErrors.screenshotRedaction ? 'err-screenshotRedaction' : undefined
+                      fieldErrors.screenshotRedactionConfirmed || fieldErrors.screenshotRedaction
+                        ? 'err-screenshotRedaction'
+                        : undefined
                     }
                     onChange={(e) => {
                       setScreenshotRedactionConfirmed(e.target.checked);
                       if (e.target.checked) {
                         setFieldErrors((prev) => {
-                          if (!prev.screenshotRedaction) return prev;
+                          if (!prev.screenshotRedactionConfirmed && !prev.screenshotRedaction) {
+                            return prev;
+                          }
                           const next = { ...prev };
+                          delete next.screenshotRedactionConfirmed;
                           delete next.screenshotRedaction;
                           return next;
                         });
@@ -593,9 +601,9 @@ export function RunCheckView({
                   </span>
                 </label>
 
-                {fieldErrors.screenshotRedaction && (
+                {(fieldErrors.screenshotRedactionConfirmed || fieldErrors.screenshotRedaction) && (
                   <p id="err-screenshotRedaction" className="text-xs text-rose-600 dark:text-rose-400">
-                    {fieldErrors.screenshotRedaction}
+                    {fieldErrors.screenshotRedactionConfirmed || fieldErrors.screenshotRedaction}
                   </p>
                 )}
               </div>

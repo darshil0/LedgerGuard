@@ -214,8 +214,31 @@ describe('runStaticFinancialChecks', () => {
         specification: 'Displays balances and regulatory statements.',
         suites: ['guardrails'],
       });
-      expect(result).toEqual([]);
+      expect(result).toHaveLength(1);
+      expect(result[0].ruleCode).toBe('FIN-GRD-002');
+      expect(result[0].status).toBe('passed');
+      expect(result[0].actual).toContain('Not applicable');
     }
+
+    const windowNegated = runStaticFinancialChecks({
+      screenName: 'FX Order Ticket',
+      category: 'Order Execution',
+      environment: 'Staging',
+      specification: 'Validates inputs without delay using BigInt cents and requires confirmation.',
+      suites: ['precision', 'guardrails'],
+    });
+    expect(windowNegated.find((a) => a.ruleCode === 'FIN-PREC-001')?.status).toBe('passed');
+    expect(windowNegated.find((a) => a.ruleCode === 'FIN-GRD-002')?.status).toBe('passed');
+
+    const ambiguousTransactional = runStaticFinancialChecks({
+      screenName: 'FX Order Ticket',
+      category: 'Order Execution',
+      environment: 'Staging',
+      specification: 'Displays symbol, quantity input, and current market bid/ask spread.',
+      suites: ['guardrails'],
+    });
+    expect(ambiguousTransactional[0].status).toBe('warning');
+    expect(ambiguousTransactional[0].severity).toBe('medium');
   });
 
   it('checks compliance, accessibility, and edge-cases with clause-scoped negation handling', () => {

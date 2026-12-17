@@ -1,11 +1,12 @@
 import type { QaReport } from './types.ts';
 
 const FORMULA_PREFIX_RE = /^\s*[=+\-@\t\r]/;
-const PURE_NEGATIVE_NUMBER_RE = /^\s*-\d+(?:\.\d+)?\s*$/;
+const PURE_NEGATIVE_NUMBER_RE = /^-?\d+(\.\d+)?$/;
 
-export function escapeCsvCell(raw: string): string {
-  const isFormulaRisk = FORMULA_PREFIX_RE.test(raw) && !PURE_NEGATIVE_NUMBER_RE.test(raw);
-  const safe = isFormulaRisk ? `'${raw}` : raw;
+export function escapeCsvCell(raw: string | number | null | undefined): string {
+  const value = raw == null ? '' : String(raw);
+  const isFormulaRisk = FORMULA_PREFIX_RE.test(value) && !PURE_NEGATIVE_NUMBER_RE.test(value);
+  const safe = isFormulaRisk ? `'${value}` : value;
   const escaped = safe.replace(/"/g, '""');
   return `"${escaped}"`;
 }

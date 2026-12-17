@@ -71,7 +71,20 @@ interface RawGeminiQaResponse {
   }>;
 }
 
-export function resolveAiRuleCode(rawRuleCode: unknown, index: number, usedCodes: Set<string>): string {
+const SUITE_CODE_ABBR: Record<CheckSuiteId, string> = {
+  precision: 'PREC',
+  guardrails: 'GRD',
+  compliance: 'CMP',
+  accessibility: 'A11Y',
+  'edge-cases': 'EDGE',
+};
+
+export function resolveAiRuleCode(
+  rawRuleCode: unknown,
+  suite: CheckSuiteId,
+  title: string,
+  usedCodes: Set<string>
+): string {
   const candidate =
     typeof rawRuleCode === 'string'
       ? sanitizeText(rawRuleCode).toUpperCase().replace(/[^A-Z0-9-]/g, '')
@@ -87,13 +100,21 @@ export function resolveAiRuleCode(rawRuleCode: unknown, index: number, usedCodes
     return candidate;
   }
 
-  let seq = 101 + index;
-  while (usedCodes.has(`FIN-AI-${String(seq).padStart(3, '0')}`)) {
-    seq += 1;
+  const normalizedTitle = sanitizeText(title).toLowerCase().replace(/\s+/g, ' ');
+  const hash4 = createHash('sha256')
+    .update(`${suite}:${normalizedTitle || 'untitled'}`, 'utf8')
+    .digest('hex')
+    .slice(0, 4)
+    .toUpperCase();
+  const baseCode = `FIN-AI-${SUITE_CODE_ABBR[suite]}-${hash4}`;
+  let resolved = baseCode;
+  let suffix = 2;
+  while (usedCodes.has(resolved)) {
+    resolved = `${baseCode}-${suffix}`;
+    suffix += 1;
   }
-  const fallback = `FIN-AI-${String(seq).padStart(3, '0')}`;
-  usedCodes.add(fallback);
-  return fallback;
+  usedCodes.add(resolved);
+  return resolved;
 }
 
 const STATUS_ALIASES: Record<string, CheckStatus> = {
@@ -117,23 +138,34 @@ export function normalizeGeminiAssertions(
   const fallbackSuite = requestedSuites[0] ?? 'precision';
   const usedCodes = new Set<string>();
 
-  return items.slice(0, 6).map((item, idx) => {
+  return items.slice(0, 6).map((item) => {
     const rawSuite = typeof item.suite === 'string' ? item.suite.trim().toLowerCase() : '';
     const suite = VALID_SUITES.has(rawSuite as CheckSuiteId)
       ? (rawSuite as CheckSuiteId)
       : fallbackSuite;
     const rawStatus = typeof item.status === 'string' ? item.status.trim().toLowerCase() : '';
-    const status = STATUS_ALIASES[rawStatus] ?? 'warning';
+    const mappedStatus = STATUS_ALIASES[rawStatus];
+    if (!mappedStatus) {
+      console.warn(
+        `[Gemini QA] Unknown assertion status "${rawStatus || 'empty'}" defaulted to "warning".`
+      );
+    }
+    const status = mappedStatus ?? 'warning';
     const rawSeverity =
       typeof item.severity === 'string' ? item.severity.trim().toLowerCase() : '';
-    const severity = VALID_SEVERITIES.has(rawSeverity as SeverityLevel)
-      ? (rawSeverity as SeverityLevel)
-      : 'medium';
+    const hasValidSeverity = VALID_SEVERITIES.has(rawSeverity as SeverityLevel);
+    if (!hasValidSeverity) {
+      console.warn(
+        `[Gemini QA] Unknown assertion severity "${rawSeverity || 'empty'}" defaulted to "medium".`
+      );
+    }
+    const severity = hasValidSeverity ? (rawSeverity as SeverityLevel) : 'medium';
+    const title = (sanitizeText(String(item.title || '')) || 'Financial screen verification').slice(0, 140);
 
     return {
       id: `ai-${randomUUID()}`,
-      ruleCode: resolveAiRuleCode(item.ruleCode, idx, usedCodes),
-      title: (sanitizeText(String(item.title || '')) || 'Financial screen verification').slice(0, 140),
+      ruleCode: resolveAiRuleCode(item.ruleCode, suite, title, usedCodes),
+      title,
       suite,
       status,
       severity,
@@ -328,7 +360,7 @@ export async function analyzeFinancialScreen(
           },
         },
       }),
-    { externalSignal: signal }
+    { externalSignal: signal, retry429: true }
   );
 
   const rawText = extractGeminiResponseText(response, 'Gemini QA model');

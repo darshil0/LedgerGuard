@@ -1,30 +1,39 @@
 import { computeSpreadBps, roundHalfEven } from '../src/lib/marketUtils.ts';
 import type {
-  CrossVenueSpread,
+  CrossSourceSpread,
   LiveMarketSnapshot,
   MarketFeedSourceStatus,
   MarketQuote,
 } from '../src/lib/types.ts';
 
 const CACHE_TTL_MS = 15_000;
-const MIN_FORCE_REFRESH_INTERVAL_MS = 5_000;
+export const MIN_FORCE_REFRESH_INTERVAL_MS = 30_000;
 const STALE_WHILE_ERROR_MS = 300_000;
 const MAX_COINGECKO_SPREAD_AGE_MS = 300_000;
-export const MAX_UPSTREAM_JSON_BYTES = 1_048_576; // 1 MB response cap
+export const MAX_UPSTREAM_JSON_BYTES = 262_144; // 256 KB response cap
+
+type SourceGroupId = 'coinbase' | 'coingecko' | 'ecb-fx' | 'us-treasury';
 
 let cachedSnapshot: { data: LiveMarketSnapshot; fetchedAtMs: number; expiresAt: number } | null = null;
+let cachedQuotesBySource: Partial<Record<SourceGroupId, { quotes: MarketQuote[]; fetchedAtMs: number }>> = {};
 let inFlightSnapshotPromise: Promise<LiveMarketSnapshot> | null = null;
 
 export function resetMarketSnapshotCache(): void {
   cachedSnapshot = null;
+  cachedQuotesBySource = {};
   inFlightSnapshotPromise = null;
 }
 
-function sanitizeDateLabel(raw: unknown, fallback: string): string {
-  if (typeof raw !== 'string') return fallback;
+export function normalizeIsoAsOf(raw: unknown, fallbackIso: string): string {
+  if (typeof raw !== 'string') return fallbackIso;
   const cleaned = raw.replace(/[\u0000-\u001F\u007F<>]/g, '').trim();
-  if (!cleaned || cleaned.length > 40) return fallback;
-  return cleaned;
+  if (!cleaned || cleaned.length > 40) return fallbackIso;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
+    const ms = Date.parse(`${cleaned}T00:00:00.000Z`);
+    return Number.isFinite(ms) ? `${cleaned}T00:00:00.000Z` : fallbackIso;
+  }
+  const ms = Date.parse(cleaned);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : fallbackIso;
 }
 
 async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
@@ -126,6 +135,12 @@ export async function fetchLiveMarketSnapshot(forceRefresh = false): Promise<Liv
     const withinForceCooldown =
       forceRefresh && now - cachedSnapshot.fetchedAtMs < MIN_FORCE_REFRESH_INTERVAL_MS;
     if (withinNormalTtl || withinForceCooldown) {
+      if (cachedSnapshot.data.stale) {
+        return {
+          ...cachedSnapshot.data,
+          staleAgeSeconds: Math.max(0, Math.round((now - cachedSnapshot.fetchedAtMs) / 1000)),
+        };
+      }
       return cachedSnapshot.data;
     }
   }
@@ -165,6 +180,9 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     ),
   ]);
 
+  let usedStaleSource = false;
+  let oldestUsedFetchedAtMs = now;
+
   // 1. Coinbase Spot
   const cbPairs: Array<{ pair: string; res: PromiseSettledResult<{ data: CoinbaseSpotResponse; latencyMs: number }> }> = [
     { pair: 'BTC-USD', res: cbBtc },
@@ -172,8 +190,8 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     { pair: 'SOL-USD', res: cbSol },
   ];
   let cbLatency = 0;
-  let cbSuccess = 0;
   let cbError: string | undefined;
+  const cbQuotes: MarketQuote[] = [];
 
   for (const item of cbPairs) {
     if (item.res.status === 'fulfilled') {
@@ -182,9 +200,8 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         payload && typeof payload === 'object' ? Number(payload.data?.amount) : Number.NaN;
       if (Number.isFinite(amount) && amount > 0) {
         cbLatency = Math.max(cbLatency, item.res.value.latencyMs);
-        cbSuccess += 1;
         coinbasePrices[item.pair] = amount;
-        quotes.push({
+        cbQuotes.push({
           id: `cb-${item.pair.toLowerCase()}`,
           symbol: item.pair,
           assetClass: 'Crypto',
@@ -201,15 +218,36 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     }
   }
 
-  sources.push({
-    id: 'coinbase',
-    name: 'Coinbase Spot API',
-    status: cbSuccess > 0 ? 'live' : 'unavailable',
-    latencyMs: cbLatency,
-    error: cbSuccess > 0 ? undefined : cbError ?? 'No quotes returned',
-  });
+  if (cbQuotes.length > 0) {
+    quotes.push(...cbQuotes);
+    cachedQuotesBySource.coinbase = { quotes: cbQuotes, fetchedAtMs: now };
+    sources.push({
+      id: 'coinbase',
+      name: 'Coinbase Spot API',
+      status: 'live',
+      latencyMs: cbLatency,
+    });
+  } else {
+    const prevCb = cachedQuotesBySource.coinbase;
+    if (prevCb && now - prevCb.fetchedAtMs <= STALE_WHILE_ERROR_MS) {
+      usedStaleSource = true;
+      oldestUsedFetchedAtMs = Math.min(oldestUsedFetchedAtMs, prevCb.fetchedAtMs);
+      for (const q of prevCb.quotes) {
+        quotes.push(q);
+        coinbasePrices[q.symbol] = q.price;
+      }
+    }
+    sources.push({
+      id: 'coinbase',
+      name: 'Coinbase Spot API',
+      status: 'unavailable',
+      latencyMs: 0,
+      error: cbError ?? 'No quotes returned',
+    });
+  }
 
   // 2. CoinGecko Market Index API
+  const cgQuotes: MarketQuote[] = [];
   if (cgRes.status === 'fulfilled' && cgRes.value.data && typeof cgRes.value.data === 'object') {
     const cgData = cgRes.value.data;
     const mapping: Array<{ id: string; symbol: string; decimals: number }> = [
@@ -217,18 +255,16 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       { id: 'ethereum', symbol: 'ETH-USD', decimals: 2 },
       { id: 'solana', symbol: 'SOL-USD', decimals: 2 },
     ];
-    let cgCount = 0;
     for (const entry of mapping) {
       const row = cgData[entry.id];
       if (row && typeof row === 'object' && typeof row.usd === 'number' && Number.isFinite(row.usd) && row.usd > 0) {
-        cgCount += 1;
         const updatedAtMs =
           typeof row.last_updated_at === 'number' && row.last_updated_at > 0
             ? row.last_updated_at * 1000
             : now;
         coingeckoPrices[entry.symbol] = { price: row.usd, updatedAtMs };
         const ts = new Date(updatedAtMs).toISOString();
-        quotes.push({
+        cgQuotes.push({
           id: `cg-${entry.id}`,
           symbol: `${entry.symbol} (Index)`,
           assetClass: 'Crypto',
@@ -243,24 +279,43 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         });
       }
     }
+  }
+
+  if (cgQuotes.length > 0 && cgRes.status === 'fulfilled') {
+    quotes.push(...cgQuotes);
+    cachedQuotesBySource.coingecko = { quotes: cgQuotes, fetchedAtMs: now };
     sources.push({
       id: 'coingecko',
       name: 'CoinGecko Market API (Index)',
-      status: cgCount > 0 ? 'live' : 'unavailable',
+      status: 'live',
       latencyMs: cgRes.value.latencyMs,
-      error: cgCount > 0 ? undefined : 'No quotes returned',
     });
   } else {
+    const prevCg = cachedQuotesBySource.coingecko;
+    if (prevCg && now - prevCg.fetchedAtMs <= STALE_WHILE_ERROR_MS) {
+      usedStaleSource = true;
+      oldestUsedFetchedAtMs = Math.min(oldestUsedFetchedAtMs, prevCg.fetchedAtMs);
+      for (const q of prevCg.quotes) {
+        quotes.push(q);
+        const sym = q.symbol.replace(/\s*\(Index\)$/, '');
+        const parsedTs = Date.parse(q.asOf);
+        coingeckoPrices[sym] = {
+          price: q.price,
+          updatedAtMs: Number.isFinite(parsedTs) ? parsedTs : prevCg.fetchedAtMs,
+        };
+      }
+    }
     sources.push({
       id: 'coingecko',
       name: 'CoinGecko Market API (Index)',
       status: 'unavailable',
       latencyMs: 0,
-      error: cgRes.status === 'rejected' && cgRes.reason instanceof Error ? cgRes.reason.message : 'Request failed',
+      error: cgRes.status === 'rejected' && cgRes.reason instanceof Error ? cgRes.reason.message : 'No quotes returned',
     });
   }
 
   // 3. Frankfurter / European Central Bank Daily FX Reference Rates
+  const fxQuotes: MarketQuote[] = [];
   if (
     fxRes.status === 'fulfilled' &&
     fxRes.value.data &&
@@ -269,12 +324,10 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     typeof fxRes.value.data.rates === 'object'
   ) {
     const rates = fxRes.value.data.rates;
-    const fxDate = sanitizeDateLabel(fxRes.value.data.date, fetchedAt);
-    let fxCount = 0;
+    const fxDate = normalizeIsoAsOf(fxRes.value.data.date, fetchedAt);
 
     if (typeof rates.EUR === 'number' && rates.EUR > 0) {
-      fxCount += 1;
-      quotes.push({
+      fxQuotes.push({
         id: 'ecb-eur-usd',
         symbol: 'EUR/USD',
         assetClass: 'FX',
@@ -286,8 +339,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       });
     }
     if (typeof rates.GBP === 'number' && rates.GBP > 0) {
-      fxCount += 1;
-      quotes.push({
+      fxQuotes.push({
         id: 'ecb-gbp-usd',
         symbol: 'GBP/USD',
         assetClass: 'FX',
@@ -299,8 +351,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       });
     }
     if (typeof rates.JPY === 'number' && rates.JPY > 0) {
-      fxCount += 1;
-      quotes.push({
+      fxQuotes.push({
         id: 'ecb-usd-jpy',
         symbol: 'USD/JPY',
         assetClass: 'FX',
@@ -312,8 +363,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       });
     }
     if (typeof rates.CHF === 'number' && rates.CHF > 0) {
-      fxCount += 1;
-      quotes.push({
+      fxQuotes.push({
         id: 'ecb-usd-chf',
         symbol: 'USD/CHF',
         assetClass: 'FX',
@@ -324,25 +374,35 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         asOf: fxDate,
       });
     }
+  }
 
+  if (fxQuotes.length > 0 && fxRes.status === 'fulfilled') {
+    quotes.push(...fxQuotes);
+    cachedQuotesBySource['ecb-fx'] = { quotes: fxQuotes, fetchedAtMs: now };
     sources.push({
       id: 'ecb-fx',
       name: 'ECB Daily FX Reference',
-      status: fxCount > 0 ? 'live' : 'unavailable',
+      status: 'live',
       latencyMs: fxRes.value.latencyMs,
-      error: fxCount > 0 ? undefined : 'No rates returned',
     });
   } else {
+    const prevFx = cachedQuotesBySource['ecb-fx'];
+    if (prevFx && now - prevFx.fetchedAtMs <= STALE_WHILE_ERROR_MS) {
+      usedStaleSource = true;
+      oldestUsedFetchedAtMs = Math.min(oldestUsedFetchedAtMs, prevFx.fetchedAtMs);
+      quotes.push(...prevFx.quotes);
+    }
     sources.push({
       id: 'ecb-fx',
       name: 'ECB Daily FX Reference',
       status: 'unavailable',
       latencyMs: 0,
-      error: fxRes.status === 'rejected' && fxRes.reason instanceof Error ? fxRes.reason.message : 'Request failed',
+      error: fxRes.status === 'rejected' && fxRes.reason instanceof Error ? fxRes.reason.message : 'No rates returned',
     });
   }
 
-  // 4. U.S. Department of the Treasury Fiscal Data (Monthly Avg. Interest Rates on Outstanding Debt)
+  // 4. U.S. Department of the Treasury Fiscal Data (Avg. interest rate on outstanding Treasury debt, monthly)
+  const trQuotes: MarketQuote[] = [];
   if (
     trRes.status === 'fulfilled' &&
     trRes.value.data &&
@@ -352,7 +412,6 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     const rows = trRes.value.data.data;
     const wanted = new Set(['Treasury Bills', 'Treasury Notes', 'Treasury Bonds']);
     const seenSecurities = new Set<string>();
-    let trCount = 0;
 
     for (const row of rows) {
       const desc = row.security_desc ?? '';
@@ -362,49 +421,59 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       const rate = Number(row.avg_interest_rate_amt);
       if (Number.isFinite(rate)) {
         seenSecurities.add(desc);
-        trCount += 1;
-        quotes.push({
+        trQuotes.push({
           id: `ust-${desc.toLowerCase().replace(/\s+/g, '-')}`,
           symbol: `US ${desc}`,
           assetClass: 'Rates',
           price: rate,
           decimals: 3,
           unitSuffix: '%',
-          sourceName: 'U.S. Treasury Avg. Debt Rate',
+          sourceName: 'Avg. interest rate on outstanding Treasury debt (monthly)',
           sourceUrl: 'https://fiscaldata.treasury.gov/datasets/average-interest-rates-treasury-securities/',
-          asOf: sanitizeDateLabel(row.record_date, fetchedAt),
+          asOf: normalizeIsoAsOf(row.record_date, fetchedAt),
         });
       }
     }
+  }
 
+  if (trQuotes.length > 0 && trRes.status === 'fulfilled') {
+    quotes.push(...trQuotes);
+    cachedQuotesBySource['us-treasury'] = { quotes: trQuotes, fetchedAtMs: now };
     sources.push({
       id: 'us-treasury',
-      name: 'U.S. Treasury Avg. Debt Rates',
-      status: trCount > 0 ? 'live' : 'unavailable',
+      name: 'U.S. Treasury Avg. Debt Rates (Monthly)',
+      status: 'live',
       latencyMs: trRes.value.latencyMs,
-      error: trCount > 0 ? undefined : 'No rates returned',
     });
   } else {
+    const prevTr = cachedQuotesBySource['us-treasury'];
+    if (prevTr && now - prevTr.fetchedAtMs <= STALE_WHILE_ERROR_MS) {
+      usedStaleSource = true;
+      oldestUsedFetchedAtMs = Math.min(oldestUsedFetchedAtMs, prevTr.fetchedAtMs);
+      quotes.push(...prevTr.quotes);
+    }
     sources.push({
       id: 'us-treasury',
-      name: 'U.S. Treasury Avg. Debt Rates',
+      name: 'U.S. Treasury Avg. Debt Rates (Monthly)',
       status: 'unavailable',
       latencyMs: 0,
-      error: trRes.status === 'rejected' && trRes.reason instanceof Error ? trRes.reason.message : 'Request failed',
+      error: trRes.status === 'rejected' && trRes.reason instanceof Error ? trRes.reason.message : 'No rates returned',
     });
   }
 
   if (quotes.length === 0) {
     if (cachedSnapshot && now - cachedSnapshot.fetchedAtMs <= STALE_WHILE_ERROR_MS) {
+      const staleAgeSeconds = Math.max(0, Math.round((now - cachedSnapshot.fetchedAtMs) / 1000));
       const staleSnapshot: LiveMarketSnapshot = {
         ...cachedSnapshot.data,
         stale: true,
+        staleAgeSeconds,
         sources,
       };
       cachedSnapshot = {
         data: staleSnapshot,
         fetchedAtMs: cachedSnapshot.fetchedAtMs,
-        expiresAt: now + MIN_FORCE_REFRESH_INTERVAL_MS,
+        expiresAt: now + CACHE_TTL_MS,
       };
       return staleSnapshot;
     }
@@ -412,7 +481,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
   }
 
   // Spot vs. Aggregated Index spreads (Coinbase vs CoinGecko) — only compare fresh quotes within MAX_COINGECKO_SPREAD_AGE_MS
-  const spreads: CrossVenueSpread[] = [];
+  const spreads: CrossSourceSpread[] = [];
   for (const symbol of ['BTC-USD', 'ETH-USD', 'SOL-USD']) {
     const cb = coinbasePrices[symbol];
     const cg = coingeckoPrices[symbol];
@@ -431,17 +500,25 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     }
   }
 
+  const anyFreshSource = sources.some((s) => s.status === 'live');
+  const isStaleSnapshot = usedStaleSource || !anyFreshSource;
+  const staleAgeSeconds = isStaleSnapshot
+    ? Math.max(0, Math.round((now - oldestUsedFetchedAtMs) / 1000))
+    : undefined;
+
   const snapshot: LiveMarketSnapshot = {
-    fetchedAt,
-    stale: false,
+    fetchedAt: anyFreshSource ? fetchedAt : cachedSnapshot?.data.fetchedAt ?? fetchedAt,
+    stale: isStaleSnapshot,
+    staleAgeSeconds,
     quotes,
     spreads,
     sources,
   };
 
+  const snapshotFetchedMs = anyFreshSource ? now : cachedSnapshot?.fetchedAtMs ?? oldestUsedFetchedAtMs;
   cachedSnapshot = {
     data: snapshot,
-    fetchedAtMs: now,
+    fetchedAtMs: snapshotFetchedMs,
     expiresAt: now + CACHE_TTL_MS,
   };
 
@@ -459,9 +536,9 @@ export function summarizeSnapshotForPrompt(snapshot: LiveMarketSnapshot): string
     .join('\n');
 
   return [
-    `Live Market Snapshot Captured At: ${snapshot.fetchedAt}`,
+    `Live Market Snapshot Captured At: ${snapshot.fetchedAt}${snapshot.stale ? ` (partial/stale cache, age ${snapshot.staleAgeSeconds ?? 0}s)` : ''}`,
     quoteLines || 'No live quotes captured.',
-    spreadLines ? `\nSpot vs. Index Spreads:\n${spreadLines}` : '',
+    spreadLines ? `\nSpot vs. Index Spreads (Cross-Source):\n${spreadLines}` : '',
   ]
     .filter(Boolean)
     .join('\n');

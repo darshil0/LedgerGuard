@@ -12,7 +12,7 @@ import {
   validateGeminiModelAtStartup,
 } from './server/geminiQa.ts';
 import { fetchLiveMarketSnapshot } from './server/marketData.ts';
-import { createRateLimitMiddleware } from './server/rateLimit.ts';
+import { createRateLimitMiddleware, extractClientKey, LoginBackoffTracker } from './server/rateLimit.ts';
 import { intelligenceRequestSchema, validateQaRequest } from './src/lib/validation.ts';
 import {
   buildAuthConfigFromPasswordAsync,
@@ -23,6 +23,7 @@ import {
   hasValidSession,
   isValidPasswordCandidate,
   readAuthConfig,
+  readAuthConfigAsync,
   resolveSessionSecret,
   revokeSessionFromRequest,
   setSessionCookie,
@@ -68,8 +69,21 @@ export function buildSecurityHeaders(production: boolean): Record<string, string
     'X-DNS-Prefetch-Control': 'off',
     'X-Permitted-Cross-Domain-Policies': 'none',
     'Cross-Origin-Resource-Policy': 'cross-origin',
-    'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+    'Cross-Origin-Opener-Policy': 'same-origin',
   };
+}
+
+export function resolveBindHost(authConfig: AuthConfig | null): string {
+  return authConfig ? '0.0.0.0' : '127.0.0.1';
+}
+
+export function shouldRefuseViteMiddleware(options: {
+  isProduction: boolean;
+  hasDevFlag: boolean;
+  distIndexExists: boolean;
+}): boolean {
+  if (options.isProduction) return false;
+  return options.distIndexExists && !options.hasDevFlag;
 }
 
 export function isSameOriginRequest(req: Pick<Request, 'headers'>): boolean {
@@ -156,17 +170,41 @@ export function createApp(options: AppOptions = {}) {
         ? options.setupToken
         : generateSetupToken();
 
-  const requireAuthenticated = createAuthenticationMiddleware(() => activeAuthConfig);
+  const requireAuthenticated = createAuthenticationMiddleware(
+    () => activeAuthConfig,
+    shouldUseSecureCookie
+  );
 
+  const trustProxyHops = getTrustProxyHops();
+  let warnedXForwardedFor = false;
   const securityHeaders = buildSecurityHeaders(isProduction);
   app.use((req: Request, res: Response, next: NextFunction) => {
+    if (
+      !warnedXForwardedFor &&
+      trustProxyHops === 0 &&
+      req.headers['x-forwarded-for'] !== undefined
+    ) {
+      warnedXForwardedFor = true;
+      console.warn(
+        '[Security] X-Forwarded-For header received while TRUST_PROXY_HOPS=0. Proxied clients will share one rate-limit bucket.'
+      );
+    }
+
     const requestId = randomUUID();
     res.locals.requestId = requestId;
     res.setHeader('X-Request-Id', requestId);
     for (const [header, value] of Object.entries(securityHeaders)) {
       res.setHeader(header, value);
     }
-    if (req.secure) {
+    if (req.path.startsWith('/api')) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    }
+
+    const forwardedProto =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0]?.trim().toLowerCase()
+        : '';
+    if (req.secure || (trustProxyHops > 0 && forwardedProto === 'https')) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
     next();
@@ -197,12 +235,15 @@ export function createApp(options: AppOptions = {}) {
     message: 'Authentication service is temporarily throttled. Wait a minute and try again.',
   });
 
+  const loginBackoff = new LoginBackoffTracker();
+
   app.get('/api/auth/session', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    const configured = Boolean(activeAuthConfig);
+    const authenticated = Boolean(activeAuthConfig && hasValidSession(req, activeAuthConfig));
     res.json({
-      configured: Boolean(activeAuthConfig),
-      needsSetup: activeAuthConfig === null,
-      authenticated: Boolean(activeAuthConfig && hasValidSession(req, activeAuthConfig)),
+      configured,
+      authenticated,
     });
   });
 
@@ -246,7 +287,7 @@ export function createApp(options: AppOptions = {}) {
         activeSetupToken = null;
         const token = createSessionToken(activeAuthConfig.sessionSecret);
         setSessionCookie(res, token, shouldUseSecureCookie(req));
-        res.status(200).json({ configured: true, needsSetup: false, authenticated: true });
+        res.status(200).json({ configured: true, authenticated: true });
       } finally {
         setupInProgress = false;
       }
@@ -267,14 +308,27 @@ export function createApp(options: AppOptions = {}) {
         });
         return;
       }
+
+      const clientKey = extractClientKey(req);
+      const backoff = loginBackoff.check(clientKey);
+      if (!backoff.allowed) {
+        res.setHeader('Retry-After', String(backoff.retryAfterSeconds));
+        res.status(429).json({
+          error: 'Too many failed sign-in attempts. Wait before trying again.',
+        });
+        return;
+      }
+
       const passwordOk = await verifyAccessPassword(req.body?.password, activeAuthConfig);
       if (!passwordOk) {
+        loginBackoff.recordFailure(clientKey);
         res.status(401).json({ error: 'The access password is incorrect.' });
         return;
       }
+      loginBackoff.recordSuccess(clientKey);
       const token = createSessionToken(activeAuthConfig.sessionSecret);
       setSessionCookie(res, token, shouldUseSecureCookie(req));
-      res.status(200).json({ configured: true, needsSetup: false, authenticated: true });
+      res.status(200).json({ configured: true, authenticated: true });
     }
   );
 
@@ -313,6 +367,30 @@ export function createApp(options: AppOptions = {}) {
     }
   });
 
+  const AI_REQUEST_DEADLINE_MS = 55_000;
+
+  function createRequestAbortScope(res: Response) {
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort(new DOMException('Client disconnected', 'AbortError'));
+      }
+    };
+    const deadlineTimer = setTimeout(() => {
+      if (!res.writableEnded) {
+        abortController.abort(new DOMException('Request deadline exceeded', 'TimeoutError'));
+      }
+    }, AI_REQUEST_DEADLINE_MS);
+    res.once('close', onClose);
+    return {
+      signal: abortController.signal,
+      cleanup: () => {
+        clearTimeout(deadlineTimer);
+        res.off('close', onClose);
+      },
+    };
+  }
+
   app.post(
     '/api/market/intelligence',
     requireAuthenticated,
@@ -327,20 +405,14 @@ export function createApp(options: AppOptions = {}) {
         return;
       }
 
-      const abortController = new AbortController();
-      const onClose = () => {
-        if (!res.writableEnded) {
-          abortController.abort(new DOMException('Client disconnected', 'AbortError'));
-        }
-      };
-      res.once('close', onClose);
+      const scope = createRequestAbortScope(res);
 
       try {
         const snapshot = await fetchLiveMarketSnapshot(parsedBody.data.refresh);
         const brief = await generateGeminiIntelligence(
           parsedBody.data.focus,
           snapshot,
-          abortController.signal
+          scope.signal
         );
         if (!res.writableEnded) {
           res.status(200).json({ brief, snapshot });
@@ -350,7 +422,7 @@ export function createApp(options: AppOptions = {}) {
           sendGeminiErrorResponse(res, error, 'Market Intelligence');
         }
       } finally {
-        res.off('close', onClose);
+        scope.cleanup();
       }
     }
   );
@@ -373,13 +445,7 @@ export function createApp(options: AppOptions = {}) {
         return;
       }
 
-      const abortController = new AbortController();
-      const onClose = () => {
-        if (!res.writableEnded) {
-          abortController.abort(new DOMException('Client disconnected', 'AbortError'));
-        }
-      };
-      res.once('close', onClose);
+      const scope = createRequestAbortScope(res);
 
       try {
         let liveSnapshot = null;
@@ -394,7 +460,7 @@ export function createApp(options: AppOptions = {}) {
           validation.data,
           liveSnapshot,
           String(res.locals.requestId),
-          abortController.signal
+          scope.signal
         );
         if (!res.writableEnded) {
           res.status(200).json({ report });
@@ -404,7 +470,7 @@ export function createApp(options: AppOptions = {}) {
           sendGeminiErrorResponse(res, error, 'QA Analyze');
         }
       } finally {
-        res.off('close', onClose);
+        scope.cleanup();
       }
     }
   );
@@ -440,13 +506,13 @@ export function createApp(options: AppOptions = {}) {
   return app;
 }
 
-async function startServer() {
-  const initialAuthConfig = readAuthConfig();
+export async function startServer() {
+  const initialAuthConfig = await readAuthConfigAsync();
   let setupToken: string | null = null;
   if (!initialAuthConfig) {
     setupToken = generateSetupToken();
     console.warn(
-      'LEDGERGUARD_ACCESS_PASSWORD is not configured; workspace requires first-run setup with the server setup token.'
+      'LEDGERGUARD_ACCESS_PASSWORD is not configured; binding to 127.0.0.1 until first-run setup is completed.'
     );
     console.info(`[LedgerGuard Setup] One-time setup token: ${setupToken}`);
   }
@@ -458,7 +524,17 @@ async function startServer() {
   await validateGeminiModelAtStartup();
   const app = createApp({ authConfig: initialAuthConfig, setupToken });
   const port = Number(process.env.PORT) || 3000;
+  const bindHost = resolveBindHost(initialAuthConfig);
+  const distDir = path.resolve(__dirname, 'dist');
+  const distIndexExists = fs.existsSync(path.join(distDir, 'index.html'));
+  const hasDevFlag = process.argv.includes('--dev');
   let closeDevServer: (() => Promise<void>) | undefined;
+
+  if (shouldRefuseViteMiddleware({ isProduction, hasDevFlag, distIndexExists })) {
+    throw new Error(
+      'Refusing to launch Vite dev middleware because dist/ build artifacts exist. Run with NODE_ENV=production (npm start) or pass --dev explicitly for development.'
+    );
+  }
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
@@ -469,7 +545,6 @@ async function startServer() {
     closeDevServer = () => vite.close();
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {
       const indexFile = path.join(distDir, 'index.html');
@@ -481,8 +556,10 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(port, '0.0.0.0', () => {
-    console.log(`LedgerGuard QA server listening on port ${port} (${isProduction ? 'production' : 'development'})`);
+  const server = app.listen(port, bindHost, () => {
+    console.log(
+      `LedgerGuard QA server listening on ${bindHost}:${port} (${isProduction ? 'production' : 'development'})`
+    );
   });
 
   const shutdown = (signal: string) => {

@@ -1,8 +1,14 @@
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { ApiError } from '@google/genai';
+import type { GenerateContentResponse } from '@google/genai';
 import type { Response } from 'express';
 import { sendGeminiErrorResponse } from './geminiErrors.ts';
+import {
+  extractGeminiResponseText,
+  GEMINI_TOTAL_REQUEST_DEADLINE_MS,
+  withGeminiRetry,
+} from './geminiClient.ts';
 import {
   GeminiConfigError,
   GeminiResponseFormatError,
@@ -15,6 +21,8 @@ import {
 } from './geminiQa.ts';
 import {
   fetchLiveMarketSnapshot,
+  MAX_UPSTREAM_JSON_BYTES,
+  normalizeIsoAsOf,
   resetMarketSnapshotCache,
   summarizeSnapshotForPrompt,
 } from './marketData.ts';
@@ -156,14 +164,26 @@ test('fetchLiveMarketSnapshot deduplicates Treasury rows, enforces spread freshn
       4.5
     );
 
-    // Banker's rounding on JPY 150.125 -> 150.12
-    assert.equal(snapshot.quotes.find((q) => q.id === 'ecb-usd-jpy')?.price, 150.12);
+    // Banker's rounding on JPY 150.125 -> 150.12 and ISO-8601 normalized asOf timestamps (C4)
+    const jpyQuote = snapshot.quotes.find((q) => q.id === 'ecb-usd-jpy');
+    assert.equal(jpyQuote?.price, 150.12);
+    assert.equal(jpyQuote?.asOf, '2026-12-15T00:00:00.000Z');
+    assert.equal(
+      treasuryQuotes.find((q) => q.id === 'ust-treasury-bills')?.asOf,
+      '2026-11-30T00:00:00.000Z'
+    );
+    assert.equal(normalizeIsoAsOf('2026-12-15', 'fallback'), '2026-12-15T00:00:00.000Z');
 
     // Fresh BTC spread included, stale ETH spread (>300s) omitted
     assert.ok(snapshot.spreads.some((s) => s.symbol === 'BTC-USD'));
     assert.equal(snapshot.spreads.some((s) => s.symbol === 'ETH-USD'), false);
 
     assert.ok(summarizeSnapshotForPrompt(snapshot).includes('Spot vs. Index Spreads'));
+    assert.ok(
+      summarizeSnapshotForPrompt(snapshot).includes(
+        'Avg. interest rate on outstanding Treasury debt (monthly)'
+      )
+    );
 
     // All-sources-unavailable must throw and NOT cache an empty snapshot
     resetMarketSnapshotCache();
@@ -206,14 +226,15 @@ test('fetchLiveMarketSnapshot serves stale-while-error cache on transient outage
     assert.equal(first.stale, false);
     assert.ok(first.quotes.length >= 1);
 
-    // Advance past 15s cache TTL (still within 5m stale-while-error window) and fail all feeds
-    fakeNow += 20_000;
+    // Advance past 30s force-refresh cooldown (still within 5m stale-while-error window) and fail all feeds
+    fakeNow += 31_000;
     globalThis.fetch = (async () => {
       throw new Error('Upstream unavailable');
     }) as typeof fetch;
 
     const fallback = await fetchLiveMarketSnapshot(true);
     assert.equal(fallback.stale, true);
+    assert.ok(typeof fallback.staleAgeSeconds === 'number' && fallback.staleAgeSeconds >= 31);
     assert.equal(fallback.quotes.length, first.quotes.length);
   } finally {
     Date.now = originalNow;
@@ -222,11 +243,17 @@ test('fetchLiveMarketSnapshot serves stale-while-error cache on transient outage
   }
 });
 
-test('geminiQa preserves valid non-colliding AI rule codes, caps at 6 assertions, and emits full SHA-256 hex', () => {
+test('geminiQa derives deterministic title-hashed AI fallback codes, caps at 6 assertions, and emits full SHA-256 hex', () => {
   const used = new Set<string>();
-  assert.equal(resolveAiRuleCode('FIN-AI-CUSTOM-01', 0, used), 'FIN-AI-CUSTOM-01');
-  // Static rule codes must not collide
-  assert.equal(resolveAiRuleCode('FIN-PREC-001', 1, used), 'FIN-AI-102');
+  assert.equal(
+    resolveAiRuleCode('FIN-AI-CUSTOM-01', 'precision', 'Custom title', used),
+    'FIN-AI-CUSTOM-01'
+  );
+  // Static rule codes must not collide and fallback is deterministic from suite + title
+  const codeA = resolveAiRuleCode('FIN-PREC-001', 'precision', 'Tick quantization check', used);
+  const codeB = resolveAiRuleCode('FIN-PREC-001', 'precision', 'Tick quantization check', new Set());
+  assert.match(codeA, /^FIN-AI-PREC-[A-F0-9]{4}$/);
+  assert.equal(codeA, codeB);
 
   const normalized = normalizeGeminiAssertions(
     {
@@ -244,7 +271,7 @@ test('geminiQa preserves valid non-colliding AI rule codes, caps at 6 assertions
     ['precision']
   );
   assert.equal(normalized.length, 6);
-  assert.equal(normalized[0].ruleCode, 'FIN-AI-101');
+  assert.match(normalized[0].ruleCode, /^FIN-AI-PREC-[A-F0-9]{4}$/);
   assert.equal(normalized[1].ruleCode, 'CUSTOM-101');
 
   const digest = sha256Hex('deterministic-input');
@@ -288,7 +315,7 @@ test('fetchLiveMarketSnapshot handles null JSON payloads safely and preserves st
     const healthy = await fetchLiveMarketSnapshot(true);
     assert.equal(healthy.stale, false);
 
-    fakeNow += 20_000;
+    fakeNow += 31_000;
     globalThis.fetch = (async () => {
       throw new Error('Upstream unavailable');
     }) as typeof fetch;
@@ -296,7 +323,7 @@ test('fetchLiveMarketSnapshot handles null JSON payloads safely and preserves st
     const staleFirst = await fetchLiveMarketSnapshot(true);
     assert.equal(staleFirst.stale, true);
 
-    // Immediate non-forced and forced calls within MIN_FORCE_REFRESH_INTERVAL_MS remain stale=true
+    // Immediate non-forced and forced calls within MIN_FORCE_REFRESH_INTERVAL_MS (30s) remain cached and stale=true
     fakeNow += 1_000;
     const staleSecond = await fetchLiveMarketSnapshot(false);
     const staleThird = await fetchLiveMarketSnapshot(true);
@@ -307,6 +334,101 @@ test('fetchLiveMarketSnapshot handles null JSON payloads safely and preserves st
     resetMarketSnapshotCache();
     globalThis.fetch = originalFetch;
   }
+});
+
+test('C5/C8: marketData merges partial source failures and enforces 30s force refresh cooldown, and extractGeminiResponseText classifies block/finish reasons', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+
+  try {
+    resetMarketSnapshotCache();
+    let fakeNow = 1_700_100_000_000;
+    Date.now = () => fakeNow;
+    let fetchCalls = 0;
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      fetchCalls += 1;
+      const url = String(input);
+      if (url.includes('coinbase.com')) {
+        return new Response(
+          JSON.stringify({ data: { amount: '97000.00', base: 'BTC', currency: 'USD' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('frankfurter.dev')) {
+        return new Response(
+          JSON.stringify({ date: '2026-12-15', rates: { EUR: 0.9 } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const first = await fetchLiveMarketSnapshot(true);
+    assert.equal(first.stale, false);
+    assert.ok(first.quotes.some((q) => q.id === 'ecb-eur-usd'));
+    const callsAfterFirst = fetchCalls;
+
+    // Force refresh within 30s cooldown returns cached snapshot without hitting upstream
+    fakeNow += 20_000;
+    const withinCooldown = await fetchLiveMarketSnapshot(true);
+    assert.equal(fetchCalls, callsAfterFirst);
+    assert.equal(withinCooldown.stale, false);
+
+    // After 30s cooldown, partial failure on frankfurter merges cached EUR/USD quote with fresh Coinbase quote
+    fakeNow += 12_000;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('coinbase.com')) {
+        return new Response(
+          JSON.stringify({ data: { amount: '97500.00', base: 'BTC', currency: 'USD' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('frankfurter.dev')) {
+        throw new Error('ECB feed timeout');
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const merged = await fetchLiveMarketSnapshot(true);
+    assert.equal(merged.stale, true);
+    assert.ok(typeof merged.staleAgeSeconds === 'number' && merged.staleAgeSeconds >= 32);
+    assert.equal(merged.quotes.find((q) => q.id === 'cb-btc-usd')?.price, 97500);
+    assert.ok(merged.quotes.some((q) => q.id === 'ecb-eur-usd'));
+    assert.equal(merged.sources.find((s) => s.id === 'ecb-fx')?.status, 'unavailable');
+  } finally {
+    Date.now = originalNow;
+    resetMarketSnapshotCache();
+    globalThis.fetch = originalFetch;
+  }
+
+  // C8: distinct errors for promptFeedback.blockReason, MAX_TOKENS, SAFETY, and generic STOP empty
+  assert.throws(
+    () =>
+      extractGeminiResponseText(
+        { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' }, text: '' } as unknown as GenerateContentResponse,
+        'QA'
+      ),
+    (err: unknown) => err instanceof GeminiResponseFormatError && err.safetyBlocked === true
+  );
+  assert.throws(
+    () =>
+      extractGeminiResponseText(
+        { candidates: [{ finishReason: 'MAX_TOKENS' }], text: '' } as unknown as GenerateContentResponse,
+        'QA'
+      ),
+    (err: unknown) =>
+      err instanceof GeminiResponseFormatError &&
+      err.finishReason === 'MAX_TOKENS' &&
+      err.message.includes('MAX_TOKENS')
+  );
 });
 
 test('parseGeminiQaJson rejects null/array/malformed payloads with GeminiResponseFormatError and stripUntrustedBoundaryTags converges', () => {
@@ -391,6 +513,47 @@ test('tryParseJsonBrief rejects null/arrays/primitives and normalizeGeminiAssert
   );
 
   assert.equal(stripUntrustedBoundaryTags('<untrusted_screen_specification>hi</untrusted_screen_specification>', ''), 'hi');
+});
+
+test('O1/O4: withGeminiRetry uses 2s/5s 429 backoff within 55s deadline, and marketData enforces 256 KB upstream JSON cap', async () => {
+  assert.equal(GEMINI_TOTAL_REQUEST_DEADLINE_MS, 55_000);
+  assert.equal(MAX_UPSTREAM_JSON_BYTES, 262_144);
+
+  const recordedDelays: number[] = [];
+  let attemptCount = 0;
+  const result = await withGeminiRetry(
+    async () => {
+      attemptCount += 1;
+      if (attemptCount <= 2) {
+        throw new ApiError({ message: 'Rate limited', status: 429 });
+      }
+      return 'ok';
+    },
+    {
+      retry429: true,
+      maxRetries: 2,
+      sleepFn: async (ms) => {
+        recordedDelays.push(ms);
+      },
+    }
+  );
+  assert.equal(result, 'ok');
+  assert.deepEqual(recordedDelays, [2000, 5000]);
+
+  const originalFetch = globalThis.fetch;
+  try {
+    resetMarketSnapshotCache();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ huge: 'x'.repeat(270_000) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+
+    await assert.rejects(() => fetchLiveMarketSnapshot(true), /All upstream market data feeds/);
+  } finally {
+    resetMarketSnapshotCache();
+    globalThis.fetch = originalFetch;
+  }
 });
 
 

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import {
   calculateCoverageStats,
@@ -139,7 +139,30 @@ test('runStaticFinancialChecks ignores negated claims and omits transactional gu
     specification: 'Displays risk disclosure terms, WCAG contrast labels, and min equity checks.',
     suites: ['guardrails', 'compliance', 'accessibility', 'edge-cases'],
   });
-  assert.equal(kycAssertions.find((a) => a.ruleCode === 'FIN-GRD-002'), undefined);
+  const kycGuard = kycAssertions.find((a) => a.ruleCode === 'FIN-GRD-002');
+  assert.equal(kycGuard?.status, 'passed');
+  assert.ok(kycGuard?.actual.includes('Not applicable'));
+
+  // C1: short-window negation ("without delay using BigInt") does not negate BigInt, and ambiguous missing-mention guardrails warn rather than fail
+  const windowNegCheck = runStaticFinancialChecks({
+    screenName: 'Order Ticket',
+    category: 'Order Execution',
+    environment: 'Staging',
+    specification: 'Validates quantity without delay using BigInt minorUnits; confirmation modal required.',
+    suites: ['precision', 'guardrails'],
+  });
+  assert.equal(windowNegCheck.find((a) => a.ruleCode === 'FIN-PREC-001')?.status, 'passed');
+  assert.equal(windowNegCheck.find((a) => a.ruleCode === 'FIN-GRD-002')?.status, 'passed');
+
+  const ambiguousGuardCheck = runStaticFinancialChecks({
+    screenName: 'Limit Order Entry',
+    category: 'Order Execution',
+    environment: 'Staging',
+    specification: 'Renders limit price and quantity fields with live market spread.',
+    suites: ['guardrails'],
+  });
+  assert.equal(ambiguousGuardCheck[0]?.status, 'warning');
+  assert.equal(ambiguousGuardCheck[0]?.severity, 'medium');
 
   const validPhrasing = runStaticFinancialChecks({
     screenName: 'Order Ticket',
@@ -360,7 +383,8 @@ test('image structure validation rejects truncated, spoofed, and >40MP images wh
 
   assert.equal(isValidTargetRoute('https://user:secret@staging.broker.example/orders'), false);
   assert.equal(sanitizeText('Order\u202E\u200BTicket'), 'OrderTicket');
-  assert.equal(sanitizeText('नमस्ते\u200Dभारत 👨‍👩‍👧‍👦'), 'नमस्ते\u200Dभारत 👨‍👩‍👧‍👦');
+  assert.equal(sanitizeText('نمسته\u200Dभारत 👨‍👩‍👧‍👦'), 'نمسته\u200Dभारत 👨‍👩‍👧‍👦');
+  assert.equal(sanitizeText('می\u200Cخواهم سفارش ثبت کنم'), 'می\u200Cخواهم سفارش ثبت کنم');
 
   const truncatedReq = validateQaRequest({
     screenName: 'Margin Screen',
@@ -386,6 +410,22 @@ test('image structure validation rejects truncated, spoofed, and >40MP images wh
   });
   assert.equal(oversizedReq.success, false);
 
+  // Missing screenshotRedactionConfirmed with valid image must fail (S9d)
+  const missingConfirm = validateQaRequest({
+    screenName: 'Margin Screen',
+    category: 'Margin & Risk',
+    environment: 'Staging',
+    targetRoute: '/margin/monitor',
+    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
+    suites: ['precision'],
+    screenshotBase64: valid1x1PngBase64,
+    screenshotMimeType: 'image/png',
+  });
+  assert.equal(missingConfirm.success, false);
+  if (!missingConfirm.success) {
+    assert.ok(missingConfirm.fieldErrors.screenshotRedactionConfirmed);
+  }
+
   const acceptedPng = validateQaRequest({
     screenName: 'Margin Screen',
     category: 'Margin & Risk',
@@ -395,6 +435,7 @@ test('image structure validation rejects truncated, spoofed, and >40MP images wh
     suites: ['precision'],
     screenshotBase64: valid1x1PngBase64,
     screenshotMimeType: 'image/png',
+    screenshotRedactionConfirmed: true,
   });
   assert.equal(acceptedPng.success, true);
 
@@ -407,6 +448,7 @@ test('image structure validation rejects truncated, spoofed, and >40MP images wh
     suites: ['precision'],
     screenshotBase64: valid1x1JpegBase64,
     screenshotMimeType: 'image/jpeg',
+    screenshotRedactionConfirmed: true,
   });
   assert.equal(acceptedJpeg.success, true);
 
@@ -429,6 +471,7 @@ test('image structure validation rejects truncated, spoofed, and >40MP images wh
     suites: ['precision'],
     screenshotBase64: bigExifJpegBase64,
     screenshotMimeType: 'image/jpeg',
+    screenshotRedactionConfirmed: true,
   });
   assert.equal(acceptedBigExifJpeg.success, true);
 
@@ -441,8 +484,32 @@ test('image structure validation rejects truncated, spoofed, and >40MP images wh
     suites: ['precision'],
     screenshotBase64: valid1x1WebpBase64,
     screenshotMimeType: 'image/webp',
+    screenshotRedactionConfirmed: true,
   });
   assert.equal(acceptedWebp.success, true);
+
+  // JPEG with >1.05 MB metadata before SOF returns a specific metadata-scan error (C7)
+  const hugeMetadata = Buffer.alloc(1_100_000, 0x00);
+  const hugeExifJpegBase64 = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x04, 0x00, 0x00]),
+    hugeMetadata,
+    Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01]),
+  ]).toString('base64');
+  const rejectedHugeExifJpeg = validateQaRequest({
+    screenName: 'Margin Screen',
+    category: 'Margin & Risk',
+    environment: 'Staging',
+    targetRoute: '/margin/monitor',
+    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
+    suites: ['precision'],
+    screenshotBase64: hugeExifJpegBase64,
+    screenshotMimeType: 'image/jpeg',
+    screenshotRedactionConfirmed: true,
+  });
+  assert.equal(rejectedHugeExifJpeg.success, false);
+  if (!rejectedHugeExifJpeg.success) {
+    assert.ok(rejectedHugeExifJpeg.fieldErrors.screenshotBase64.includes('1 MB metadata scan limit'));
+  }
 
   assert.equal(intelligenceRequestSchema.safeParse({ focus: 'fx-margin', refresh: false }).success, true);
   assert.equal(intelligenceRequestSchema.safeParse({ focus: 'fx-margin', extra: 'bad' }).success, false);
@@ -478,7 +545,7 @@ test('redactSensitiveText masks PANs, SSNs, emails, and account numbers without 
   assert.ok(proseCheck.redactedText.includes('[REDACTED_SSN]'));
 
   const extendedPii = redactSensitiveText(
-    'Call 555-123-4567 or 555.987.6543; DOB: 1990-05-14; record_date: 2026-12-15; Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig; token gho_AbCdEf12345678901234 and glpat-AbCdEf1234567890.'
+    'Call 555-123-4567 or 555.987.6543; DOB: 1990-05-14; record_date: 2026-12-15; Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig; bare eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload123.signature456; token gho_AbCdEf12345678901234 and glpat-AbCdEf1234567890; unlabelled 123456789 and Account: V2-STATUS Account is 98765432; Card 4532-0151-1283-0366 charged.'
   );
   assert.ok(!extendedPii.redactedText.includes('555-123-4567'));
   assert.ok(!extendedPii.redactedText.includes('555.987.6543'));
@@ -487,8 +554,14 @@ test('redactSensitiveText masks PANs, SSNs, emails, and account numbers without 
   assert.ok(extendedPii.redactedText.includes('record_date: 2026-12-15'));
   assert.ok(!extendedPii.redactedText.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'));
   assert.ok(extendedPii.redactedText.includes('Bearer [REDACTED_TOKEN]'));
+  assert.ok(extendedPii.redactedText.includes('bare [REDACTED_TOKEN]'));
   assert.ok(!extendedPii.redactedText.includes('gho_AbCdEf12345678901234'));
   assert.ok(!extendedPii.redactedText.includes('glpat-AbCdEf1234567890'));
+  assert.ok(!extendedPii.redactedText.includes('123456789'));
+  assert.ok(extendedPii.redactedText.includes('unlabelled [REDACTED_SSN]'));
+  assert.ok(extendedPii.redactedText.includes('Account: V2-STATUS'));
+  assert.ok(extendedPii.redactedText.includes('Account is [REDACTED_ACCOUNT]'));
+  assert.ok(extendedPii.redactedText.includes('Card [REDACTED_PAN] charged.'));
 });
 
 test('roundHalfEven and market formatting use banker rounding', () => {

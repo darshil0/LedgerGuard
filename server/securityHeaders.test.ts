@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import http from 'node:http';
@@ -6,14 +6,21 @@ import {
   buildSecurityHeaders,
   createApp,
   isSameOriginRequest,
+  resolveBindHost,
   sanitizeErrorForLog,
+  shouldRefuseViteMiddleware,
 } from '../server.ts';
 import {
   AuthConfigError,
   buildAuthConfigFromPassword,
+  createSessionToken,
+  inspectSessionToken,
   readAuthConfig,
+  readAuthConfigAsync,
+  SESSION_TTL_MS,
+  SLIDING_REFRESH_THRESHOLD_MS,
 } from './auth.ts';
-import { SlidingWindowRateLimiter } from './rateLimit.ts';
+import { LoginBackoffTracker, SlidingWindowRateLimiter } from './rateLimit.ts';
 
 test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, cross-domain, and permissions policies', () => {
   const prodHeaders = buildSecurityHeaders(true);
@@ -28,16 +35,18 @@ test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, cross-domain,
   assert.ok(prodHeaders['Content-Security-Policy'].includes("default-src 'self'"));
   assert.ok(prodHeaders['Content-Security-Policy'].includes("script-src 'self'"));
   assert.ok(prodHeaders['Content-Security-Policy'].includes("object-src 'none'"));
-  assert.equal(prodHeaders['Cross-Origin-Opener-Policy'], 'same-origin-allow-popups');
+  assert.equal(prodHeaders['Cross-Origin-Opener-Policy'], 'same-origin');
   // Ensure we do not block iframe preview embedding
   assert.equal(prodHeaders['X-Frame-Options'], undefined);
 });
 
 test('sanitizeErrorForLog redacts query keys, tokens, secrets, JSON fields, and header forms', () => {
   const raw =
-    'Fetch failed for https://generativelanguage.googleapis.com/v1?key=AIzaSecret123&token=tok999 with Authorization: Bearer eyJhbGciOi.secret.sig Proxy-Authorization: Basic dXNlcjpwYXNz X-Auth-Token: xtok-777 {"api_key":"secret-json-key","password":"secret-pw","refresh_token":"rt-999","clientSecret":"cs-888"} X-Api-Key: hdrSecret99';
+    'Fetch failed for https://generativelanguage.googleapis.com/v1?key=AIzaSecret123&token=tok999 with Authorization: Bearer eyJhbGciOi.secret.sig Proxy-Authorization: Basic dXNlcjpwYXNz X-Auth-Token: xtok-777 {"api_key":"secret-json-key","password":"secret-pw","refresh_token":"rt-999","clientSecret":"cs-888","x-goog-api-key":"AIzaJsonGoogKey"} X-Api-Key: hdrSecret99 X-Goog-Api-Key: AIzaGoogHdr99';
   const redacted = sanitizeErrorForLog(raw);
   assert.ok(!redacted.includes('AIzaSecret123'));
+  assert.ok(!redacted.includes('AIzaJsonGoogKey'));
+  assert.ok(!redacted.includes('AIzaGoogHdr99'));
   assert.ok(!redacted.includes('tok999'));
   assert.ok(!redacted.includes('eyJhbGciOi.secret.sig'));
   assert.ok(!redacted.includes('dXNlcjpwYXNz'));
@@ -150,13 +159,15 @@ test('createApp enforces auth, cross-origin, non-JSON, invalid schema, oversized
     assert.ok(rawSetCookie && rawSetCookie.includes('ledgerguard_session='));
     const sessionCookie = rawSetCookie.split(';')[0];
 
-    // 1. Authenticated health check includes security headers and no-store
+    // 1. Authenticated health check includes security headers, CORP same-origin on /api, and no-store
     const healthRes = await fetch(`${baseUrl}/api/health`, {
       headers: { Cookie: sessionCookie },
     });
     assert.equal(healthRes.status, 200);
     assert.equal(healthRes.headers.get('cache-control'), 'no-store');
     assert.equal(healthRes.headers.get('x-permitted-cross-domain-policies'), 'none');
+    assert.equal(healthRes.headers.get('cross-origin-resource-policy'), 'same-origin');
+    assert.equal(healthRes.headers.get('cross-origin-opener-policy'), 'same-origin');
 
     // 2. Cross-origin POST blocked with 403
     const crossOriginRes = await fetch(`${baseUrl}/api/market/intelligence`, {
@@ -262,6 +273,16 @@ test('readAuthConfig fails closed on invalid password/secret and /api/auth/setup
     process.env.LEDGERGUARD_ACCESS_PASSWORD = 'valid-long-password-16chars';
     process.env.LEDGERGUARD_SESSION_SECRET = 'short-secret';
     assert.throws(() => readAuthConfig(), AuthConfigError);
+    // Whitespace-only env vars must also fail closed rather than falling back to setup mode
+    process.env.LEDGERGUARD_ACCESS_PASSWORD = '                    ';
+    delete process.env.LEDGERGUARD_SESSION_SECRET;
+    assert.throws(() => readAuthConfig(), AuthConfigError);
+    await assert.rejects(() => readAuthConfigAsync(), AuthConfigError);
+
+    delete process.env.LEDGERGUARD_ACCESS_PASSWORD;
+    process.env.LEDGERGUARD_SESSION_SECRET = '                                ';
+    assert.throws(() => readAuthConfig(), AuthConfigError);
+    await assert.rejects(() => readAuthConfigAsync(), AuthConfigError);
   } finally {
     if (prevPass === undefined) delete process.env.LEDGERGUARD_ACCESS_PASSWORD;
     else process.env.LEDGERGUARD_ACCESS_PASSWORD = prevPass;
@@ -277,6 +298,14 @@ test('readAuthConfig fails closed on invalid password/secret and /api/auth/setup
   try {
     const addr = server.address() as AddressInfo;
     const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // /api/auth/session does not advertise needsSetup field (S1)
+    const sessionRes = await fetch(`${baseUrl}/api/auth/session`);
+    assert.equal(sessionRes.status, 200);
+    const sessionBody = (await sessionRes.json()) as Record<string, unknown>;
+    assert.equal(sessionBody.configured, false);
+    assert.equal(sessionBody.authenticated, false);
+    assert.equal('needsSetup' in sessionBody, false);
 
     // Missing or wrong setupToken returns 403
     const rejectedSetup = await fetch(`${baseUrl}/api/auth/setup`, {
@@ -391,5 +420,77 @@ test('Concurrent POST /api/auth/setup requests serialize cleanly with one 200 an
       server.close((err) => (err ? reject(err) : resolve()))
     );
   }
+});
+
+test('S1/S3: resolveBindHost binds 127.0.0.1 until configured, and Vite middleware refuses when dist exists without --dev', () => {
+  assert.equal(resolveBindHost(null), '127.0.0.1');
+  const configured = buildAuthConfigFromPassword(
+    'configured-password-16chars',
+    'configured-session-secret-at-least-32-chars',
+    'env'
+  );
+  assert.equal(resolveBindHost(configured), '0.0.0.0');
+
+  assert.equal(
+    shouldRefuseViteMiddleware({ isProduction: false, hasDevFlag: false, distIndexExists: true }),
+    true
+  );
+  assert.equal(
+    shouldRefuseViteMiddleware({ isProduction: false, hasDevFlag: true, distIndexExists: true }),
+    false
+  );
+  assert.equal(
+    shouldRefuseViteMiddleware({ isProduction: true, hasDevFlag: false, distIndexExists: true }),
+    false
+  );
+  assert.equal(
+    shouldRefuseViteMiddleware({ isProduction: false, hasDevFlag: false, distIndexExists: false }),
+    false
+  );
+});
+
+test('S4/S5: session tokens use 2h TTL with sliding refresh and LoginBackoffTracker escalates delays on repeated failures', async () => {
+  assert.equal(SESSION_TTL_MS, 2 * 60 * 60 * 1000);
+  const secret = 'session-secret-for-sliding-refresh-32chars';
+  const authConfig = buildAuthConfigFromPassword('valid-password-16chars', secret, 'env');
+  const defaultToken = createSessionToken(secret);
+  const inspectedDefault = inspectSessionToken(defaultToken, secret);
+  assert.equal(inspectedDefault.valid, true);
+  assert.ok(inspectedDefault.exp && inspectedDefault.exp - Date.now() <= SESSION_TTL_MS + 1000);
+
+  // Near-expiry token triggers sliding refresh Set-Cookie header
+  const nearExpiryToken = createSessionToken(secret, SLIDING_REFRESH_THRESHOLD_MS - 60_000);
+  const app = createApp({ authConfig });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const res = await fetch(`${baseUrl}/api/health`, {
+      headers: { Cookie: `ledgerguard_session=${encodeURIComponent(nearExpiryToken)}` },
+    });
+    assert.equal(res.status, 200);
+    const refreshedCookie = res.headers.get('set-cookie');
+    assert.ok(refreshedCookie && refreshedCookie.includes('ledgerguard_session='));
+    assert.ok(!refreshedCookie.includes(encodeURIComponent(nearExpiryToken)));
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+
+  // Per-IP + global exponential backoff
+  const tracker = new LoginBackoffTracker({ ipFreeAttempts: 2, globalFreeAttempts: 4, baseDelayMs: 1000 });
+  const t0 = 50_000;
+  tracker.recordFailure('10.0.0.1', t0);
+  tracker.recordFailure('10.0.0.1', t0 + 10);
+  assert.equal(tracker.check('10.0.0.1', t0 + 20).allowed, true);
+  tracker.recordFailure('10.0.0.1', t0 + 30);
+  const blocked = tracker.check('10.0.0.1', t0 + 40);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSeconds >= 1);
+  tracker.recordSuccess('10.0.0.1');
+  assert.equal(tracker.check('10.0.0.1', t0 + 50).allowed, true);
 });
 

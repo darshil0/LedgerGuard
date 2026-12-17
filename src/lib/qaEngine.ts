@@ -100,6 +100,47 @@ export function splitAnalysisClauses(text: string): string[] {
   return clauses;
 }
 
+const UNSAFE_GUARDRAIL_PATTERN =
+  /\b(?:posts?\s+immediately|executes?\s+immediately|submits?\s+immediately|one-click\s+(?:submit|order|execute)|immediately\s+(?:submits?|executes?|posts?)|without\s+(?:confirm\w*|idempoten\w*|modal|review\w*))\b/i;
+
+const INLINE_BOUNDARY_VERB_RE =
+  /^(?:using|via|with|enforcing|enforces|requiring|requires|displaying|displays|rendering|renders|computing|computes|calculating|calculates|handling|handles|supporting|supports)$/i;
+
+function isPrecedingNegationWithinWindow(beforeRaw: string, extraNegationRe?: RegExp): boolean {
+  const effectiveBefore = DOUBLE_NEGATION_RE.test(beforeRaw)
+    ? beforeRaw.replace(new RegExp(DOUBLE_NEGATION_RE.source, 'gi'), ' ')
+    : beforeRaw;
+
+  const combinedRe = extraNegationRe
+    ? new RegExp(`${NEGATION_PRECEDING_RE.source}|${extraNegationRe.source}`, 'gi')
+    : new RegExp(NEGATION_PRECEDING_RE.source, 'gi');
+
+  let lastNegMatch: RegExpExecArray | null = null;
+  let candidate: RegExpExecArray | null;
+  while ((candidate = combinedRe.exec(effectiveBefore)) !== null) {
+    lastNegMatch = candidate;
+  }
+  if (!lastNegMatch) return false;
+
+  const tailAfterNeg = effectiveBefore.slice(lastNegMatch.index + lastNegMatch[0].length);
+  const tailWords = tailAfterNeg.trim().split(/\s+/).filter(Boolean);
+  const isCompoundList = /(?:,|\b(?:or|nor)\b)/i.test(tailAfterNeg);
+
+  // If a verb like "using" separates a negated noun phrase (e.g. "without latency using Decimal"), do not carry negation across it
+  const hasBoundaryVerbAfterNoun = tailWords.some(
+    (word, idx) => idx >= 1 && INLINE_BOUNDARY_VERB_RE.test(word.replace(/[^a-zA-Z]/g, ''))
+  );
+  if (hasBoundaryVerbAfterNoun) {
+    return false;
+  }
+
+  if (isCompoundList) {
+    return tailWords.length <= 12;
+  }
+
+  return tailWords.length <= 4;
+}
+
 export function isTermNegatedInClause(
   clause: string,
   matchStart: number,
@@ -107,14 +148,8 @@ export function isTermNegatedInClause(
   extraNegationRe?: RegExp
 ): boolean {
   const before = clause.slice(0, matchStart);
-  const effectiveBefore = DOUBLE_NEGATION_RE.test(before)
-    ? before.replace(new RegExp(DOUBLE_NEGATION_RE.source, 'gi'), ' ')
-    : before;
 
-  if (
-    NEGATION_PRECEDING_RE.test(effectiveBefore) ||
-    (extraNegationRe && extraNegationRe.test(effectiveBefore))
-  ) {
+  if (isPrecedingNegationWithinWindow(before, extraNegationRe)) {
     return true;
   }
 
@@ -200,19 +235,55 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
       const hasIdempotencyOrConfirm =
         mentionsPositiveTerm(specLower, guardrailPattern);
 
+      const hasExplicitAntiPatternOrNegation =
+        UNSAFE_GUARDRAIL_PATTERN.test(specLower) ||
+        splitAnalysisClauses(specLower).some((clause) => {
+          const matcher = new RegExp(guardrailPattern.source, 'gi');
+          let m: RegExpExecArray | null;
+          while ((m = matcher.exec(clause)) !== null) {
+            if (isTermNegatedInClause(clause, m.index, m[0])) {
+              return true;
+            }
+          }
+          return false;
+        });
+
+      const status: CheckStatus = hasIdempotencyOrConfirm
+        ? 'passed'
+        : hasExplicitAntiPatternOrNegation
+          ? 'failed'
+          : 'warning';
+      const severity: SeverityLevel =
+        status === 'passed' ? 'low' : status === 'failed' ? 'critical' : 'medium';
+
       assertions.push({
         id: 'static-guard-01',
         ruleCode: 'FIN-GRD-002',
         title: 'Double-submit protection & execution confirmation guardrail',
         suite: 'guardrails',
-        status: hasIdempotencyOrConfirm ? 'passed' : 'failed',
-        severity: hasIdempotencyOrConfirm ? 'low' : 'critical',
+        status,
+        severity,
         expected: 'Transactional submissions require confirmation state and idempotency key or in-flight button lock.',
         actual: hasIdempotencyOrConfirm
           ? 'Specification includes confirmation or idempotency guardrails.'
-          : 'Transactional workflow lacks explicit idempotency key or confirmation step.',
+          : status === 'failed'
+            ? 'Specification explicitly omits confirmation/idempotency guardrails or triggers immediate execution.'
+            : 'Specification does not mention explicit confirmation modal or idempotency lock.',
         remediation:
           'Generate a per-intent UUID idempotency key, disable the submit trigger while pending, and require an explicit confirmation summary for irreversible actions.',
+        source: 'static',
+      });
+    } else {
+      assertions.push({
+        id: 'static-guard-01',
+        ruleCode: 'FIN-GRD-002',
+        title: 'Double-submit protection & execution confirmation guardrail',
+        suite: 'guardrails',
+        status: 'passed',
+        severity: 'low',
+        expected: 'Execution guardrails apply to transactional order, settlement, and margin categories.',
+        actual: `Not applicable for non-transactional ${req.category} screen.`,
+        remediation: 'No transactional submission guardrail required for read-only or compliance views.',
         source: 'static',
       });
     }
