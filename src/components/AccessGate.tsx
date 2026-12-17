@@ -111,6 +111,24 @@ export function AccessGate({ children }: { children: ReactNode }) {
       setPassword('');
       setConfirmPassword('');
       setFormError('Your workspace session expired or was signed out. Please sign in again.');
+
+      void fetch('/api/auth/session', { signal: AbortSignal.timeout(5_000) })
+        .then((res) =>
+          res.ok
+            ? readJsonResponse<SessionResponse>(res, { skipUnauthorizedEvent: true })
+            : null
+        )
+        .then((data) => {
+          if (!data) return;
+          setConfigured(Boolean(data.configured));
+          setNeedsSetup(Boolean(data.needsSetup ?? !data.configured));
+          if (data.needsSetup) {
+            setFormError(null);
+          }
+        })
+        .catch(() => {
+          // Keep default sign-in prompt on network error
+        });
     }
 
     window.addEventListener('ledgerguard:unauthorized', handleUnauthorized);

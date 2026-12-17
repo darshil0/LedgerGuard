@@ -35,13 +35,17 @@ test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, cross-domain,
 
 test('sanitizeErrorForLog redacts query keys, tokens, secrets, JSON fields, and header forms', () => {
   const raw =
-    'Fetch failed for https://generativelanguage.googleapis.com/v1?key=AIzaSecret123&token=tok999 with Authorization: Bearer eyJhbGciOi.secret.sig {"api_key":"secret-json-key","password":"secret-pw"} X-Api-Key: hdrSecret99';
+    'Fetch failed for https://generativelanguage.googleapis.com/v1?key=AIzaSecret123&token=tok999 with Authorization: Bearer eyJhbGciOi.secret.sig Proxy-Authorization: Basic dXNlcjpwYXNz X-Auth-Token: xtok-777 {"api_key":"secret-json-key","password":"secret-pw","refresh_token":"rt-999","clientSecret":"cs-888"} X-Api-Key: hdrSecret99';
   const redacted = sanitizeErrorForLog(raw);
   assert.ok(!redacted.includes('AIzaSecret123'));
   assert.ok(!redacted.includes('tok999'));
   assert.ok(!redacted.includes('eyJhbGciOi.secret.sig'));
+  assert.ok(!redacted.includes('dXNlcjpwYXNz'));
+  assert.ok(!redacted.includes('xtok-777'));
   assert.ok(!redacted.includes('secret-json-key'));
   assert.ok(!redacted.includes('secret-pw'));
+  assert.ok(!redacted.includes('rt-999'));
+  assert.ok(!redacted.includes('cs-888'));
   assert.ok(!redacted.includes('hdrSecret99'));
   assert.ok(redacted.includes('key=[REDACTED]'));
   assert.ok(redacted.includes('token=[REDACTED]'));
@@ -350,6 +354,38 @@ test('Cross-origin auth requests do not consume auth rate limiters and whitespac
       body: JSON.stringify({ setupToken, password: '                    ' }),
     });
     assert.equal(whitespaceRes.status, 400);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+test('Concurrent POST /api/auth/setup requests serialize cleanly with one 200 and one 409', async () => {
+  const setupToken = 'concurrent-setup-token-12345';
+  const app = createApp({ authConfig: null, setupToken });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const [resA, resB] = await Promise.all([
+      fetch(`${baseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ setupToken, password: 'concurrent-password-A-16ch' }),
+      }),
+      fetch(`${baseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ setupToken, password: 'concurrent-password-B-16ch' }),
+      }),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [200, 409]);
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve()))

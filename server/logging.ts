@@ -4,13 +4,13 @@ const SENSITIVE_QUERY_PARAM_RE =
 const BEARER_TOKEN_RE = /(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi;
 
 const KEY_VALUE_SECRET_RE =
-  /\b(secret|password|passwd|token|access_token|api_key|apikey|sessionSecret)=([^\s&;'"]+)/gi;
+  /\b(secret|secretKey|clientSecret|password|passwd|token|access_token|refresh_token|id_token|api_key|apikey|sessionSecret)=([^\s&;'"]+)/gi;
 
 const JSON_SECRET_RE =
-  /("?(?:api_?key|secret|password|passwd|token|access_token|sessionSecret|setup_?token|authorization|x-api-key)"?\s*:\s*")([^"]+)(")/gi;
+  /("?(?:api_?key|secret|secretKey|clientSecret|password|passwd|token|access_token|refresh_token|id_token|sessionSecret|setup_?token|authorization|x-api-key|x-auth-token)"?\s*:\s*")([^"]+)(")/gi;
 
 const HEADER_TOKEN_SECRET_RE =
-  /\b(Authorization\s*:\s*(?:Basic|Digest|Token)\s+|X-Api-Key\s*:\s*)([^\s,;"'\r\n]+)/gi;
+  /\b((?:Proxy-)?Authorization\s*:\s*(?:Basic|Digest|Token)\s+|(?:X-Api-Key|X-Auth-Token|Api-Key)\s*:\s*)([^\s,;"'\r\n]+)/gi;
 
 const COOKIE_HEADER_RE = /\b((?:Set-)?Cookie\s*:\s*)([^\r\n]+)/gi;
 

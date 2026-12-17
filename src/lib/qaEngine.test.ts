@@ -476,6 +476,19 @@ test('redactSensitiveText masks PANs, SSNs, emails, and account numbers without 
   assert.ok(proseCheck.redactedText.includes('[REDACTED_EMAIL]'));
   assert.ok(proseCheck.redactedText.includes('[REDACTED_PAN]'));
   assert.ok(proseCheck.redactedText.includes('[REDACTED_SSN]'));
+
+  const extendedPii = redactSensitiveText(
+    'Call 555-123-4567 or 555.987.6543; DOB: 1990-05-14; record_date: 2026-12-15; Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig; token gho_AbCdEf12345678901234 and glpat-AbCdEf1234567890.'
+  );
+  assert.ok(!extendedPii.redactedText.includes('555-123-4567'));
+  assert.ok(!extendedPii.redactedText.includes('555.987.6543'));
+  assert.ok(!extendedPii.redactedText.includes('1990-05-14'));
+  assert.ok(extendedPii.redactedText.includes('DOB: [REDACTED_DOB]'));
+  assert.ok(extendedPii.redactedText.includes('record_date: 2026-12-15'));
+  assert.ok(!extendedPii.redactedText.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'));
+  assert.ok(extendedPii.redactedText.includes('Bearer [REDACTED_TOKEN]'));
+  assert.ok(!extendedPii.redactedText.includes('gho_AbCdEf12345678901234'));
+  assert.ok(!extendedPii.redactedText.includes('glpat-AbCdEf1234567890'));
 });
 
 test('roundHalfEven and market formatting use banker rounding', () => {

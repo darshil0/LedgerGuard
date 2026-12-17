@@ -18,6 +18,7 @@ import {
   resetMarketSnapshotCache,
   summarizeSnapshotForPrompt,
 } from './marketData.ts';
+import { tryParseJsonBrief } from './geminiIntelligence.ts';
 
 function createMockResponse() {
   let statusCode = 200;
@@ -325,6 +326,71 @@ test('parseGeminiQaJson rejects null/array/malformed payloads with GeminiRespons
   assert.equal(stripped.includes('untrusted_screen_specification'), false);
   assert.ok(stripped.includes('before'));
   assert.ok(stripped.includes('after'));
+});
+
+test('tryParseJsonBrief rejects null/arrays/primitives and normalizeGeminiAssertions skips invalid entries safely', () => {
+  assert.equal(tryParseJsonBrief('null'), null);
+  assert.equal(tryParseJsonBrief('["a","b"]'), null);
+  assert.equal(tryParseJsonBrief('42'), null);
+  assert.equal(tryParseJsonBrief('"just a string"'), null);
+  assert.equal(tryParseJsonBrief('{malformed'), null);
+
+  const brief = tryParseJsonBrief('```json\n{"headline":"Rates steady","marketSummary":"Calm"}\n```');
+  assert.equal(brief?.headline, 'Rates steady');
+
+  const malformedPayload = {
+    assertions: [
+      null,
+      'not-an-object',
+      {
+        ruleCode: 'CUSTOM-CASE-1',
+        title: 'Mixed casing check',
+        suite: ' Precision ',
+        status: 'PASS',
+        severity: 'HIGH',
+        expected: 'Expected',
+        actual: 'Actual',
+        remediation: 'None',
+      },
+      {
+        ruleCode: 'CUSTOM-CASE-2',
+        title: 'Abbreviated status check',
+        suite: 'COMPLIANCE',
+        status: 'Warn',
+        severity: 'Critical',
+        expected: 'Expected',
+        actual: 'Actual',
+        remediation: 'Fix',
+      },
+      {
+        ruleCode: 'CUSTOM-CASE-3',
+        title: 'Fail status check',
+        suite: 'Guardrails',
+        status: 'Fail',
+        severity: 'LOW',
+        expected: 'Expected',
+        actual: 'Actual',
+        remediation: 'Fix',
+      },
+    ],
+  } as unknown as Parameters<typeof normalizeGeminiAssertions>[0];
+
+  const normalized = normalizeGeminiAssertions(
+    malformedPayload,
+    ['precision', 'compliance', 'guardrails']
+  );
+
+  assert.equal(normalized.length, 3);
+  assert.deepEqual(
+    normalized.map((a) => ({ suite: a.suite, status: a.status, severity: a.severity })),
+    [
+      { suite: 'precision', status: 'passed', severity: 'high' },
+      { suite: 'compliance', status: 'warning', severity: 'critical' },
+      { suite: 'guardrails', status: 'failed', severity: 'low' },
+    ]
+  );
+
+  assert.equal(stripUntrustedBoundaryTags('<untrusted_screen_specification>hi</untrusted_screen_specification>', ''), 'hi');
 });
 
 

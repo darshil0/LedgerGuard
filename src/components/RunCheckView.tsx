@@ -195,6 +195,7 @@ export function RunCheckView({
       });
     };
     reader.onerror = () => {
+      event.target.value = '';
       setFieldErrors((prev) => ({
         ...prev,
         screenshotBase64: 'Unable to read the selected screenshot file.',
@@ -570,6 +571,10 @@ export function RunCheckView({
                   <input
                     type="checkbox"
                     checked={screenshotRedactionConfirmed}
+                    aria-invalid={Boolean(fieldErrors.screenshotRedaction)}
+                    aria-describedby={
+                      fieldErrors.screenshotRedaction ? 'err-screenshotRedaction' : undefined
+                    }
                     onChange={(e) => {
                       setScreenshotRedactionConfirmed(e.target.checked);
                       if (e.target.checked) {
@@ -589,7 +594,7 @@ export function RunCheckView({
                 </label>
 
                 {fieldErrors.screenshotRedaction && (
-                  <p className="text-xs text-rose-600 dark:text-rose-400">
+                  <p id="err-screenshotRedaction" className="text-xs text-rose-600 dark:text-rose-400">
                     {fieldErrors.screenshotRedaction}
                   </p>
                 )}
@@ -597,7 +602,7 @@ export function RunCheckView({
             )}
 
             {fieldErrors.screenshotBase64 && (
-              <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">
+              <p id="err-screenshotBase64" className="mt-1 text-xs text-rose-600 dark:text-rose-400">
                 {fieldErrors.screenshotBase64}
               </p>
             )}

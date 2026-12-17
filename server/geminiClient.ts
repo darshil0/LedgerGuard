@@ -62,7 +62,7 @@ export function getAiClient(): GoogleGenAI {
     httpOptions: {
       timeout: GEMINI_REQUEST_TIMEOUT_MS,
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': 'LedgerGuard-QA/1.0',
       },
     },
   });

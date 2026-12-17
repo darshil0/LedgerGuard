@@ -13,7 +13,7 @@ import type {
   QaReport,
   SeverityLevel,
 } from '../src/lib/types.ts';
-import { formatQuoteValue } from '../src/lib/marketUtils.ts';
+import { formatQuoteValue, isSafeHttpUrl } from '../src/lib/marketUtils.ts';
 import { sanitizeText } from '../src/lib/validation.ts';
 import {
   GeminiConfigError,
@@ -96,23 +96,38 @@ export function resolveAiRuleCode(rawRuleCode: unknown, index: number, usedCodes
   return fallback;
 }
 
+const STATUS_ALIASES: Record<string, CheckStatus> = {
+  pass: 'passed',
+  passed: 'passed',
+  warn: 'warning',
+  warning: 'warning',
+  fail: 'failed',
+  failed: 'failed',
+};
+
 export function normalizeGeminiAssertions(
   raw: RawGeminiQaResponse,
   requestedSuites: CheckSuiteId[]
 ): QaAssertion[] {
-  const items = Array.isArray(raw.assertions) ? raw.assertions : [];
+  const items = Array.isArray(raw.assertions)
+    ? raw.assertions.filter(
+        (item): item is NonNullable<typeof item> => Boolean(item) && typeof item === 'object'
+      )
+    : [];
   const fallbackSuite = requestedSuites[0] ?? 'precision';
   const usedCodes = new Set<string>();
 
   return items.slice(0, 6).map((item, idx) => {
-    const suite = VALID_SUITES.has(item.suite as CheckSuiteId)
-      ? (item.suite as CheckSuiteId)
+    const rawSuite = typeof item.suite === 'string' ? item.suite.trim().toLowerCase() : '';
+    const suite = VALID_SUITES.has(rawSuite as CheckSuiteId)
+      ? (rawSuite as CheckSuiteId)
       : fallbackSuite;
-    const status = VALID_STATUSES.has(item.status as CheckStatus)
-      ? (item.status as CheckStatus)
-      : 'warning';
-    const severity = VALID_SEVERITIES.has(item.severity as SeverityLevel)
-      ? (item.severity as SeverityLevel)
+    const rawStatus = typeof item.status === 'string' ? item.status.trim().toLowerCase() : '';
+    const status = STATUS_ALIASES[rawStatus] ?? 'warning';
+    const rawSeverity =
+      typeof item.severity === 'string' ? item.severity.trim().toLowerCase() : '';
+    const severity = VALID_SEVERITIES.has(rawSeverity as SeverityLevel)
+      ? (rawSeverity as SeverityLevel)
       : 'medium';
 
     return {
@@ -137,9 +152,10 @@ export function sha256Hex(value: string): string {
 export function stripUntrustedBoundaryTags(value: string, boundaryId = ''): string {
   let cleaned = sanitizeText(value);
   for (let pass = 0; pass < 32; pass += 1) {
-    const next = cleaned
-      .replace(/<\/?[^>]*(?:untrusted_screen(?:_metadata|_specification))[^>]*>/gi, '')
-      .replaceAll(boundaryId, '');
+    let next = cleaned.replace(/<\/?[^>]*(?:untrusted_screen(?:_metadata|_specification))[^>]*>/gi, '');
+    if (boundaryId) {
+      next = next.replaceAll(boundaryId, '');
+    }
     if (next === cleaned) break;
     cleaned = next;
   }
@@ -354,7 +370,7 @@ export async function analyzeFinancialScreen(
 
     const uniqueSources = new Map<string, GroundingSource>();
     for (const q of liveSnapshot.quotes) {
-      if (!uniqueSources.has(q.sourceUrl)) {
+      if (isSafeHttpUrl(q.sourceUrl) && !uniqueSources.has(q.sourceUrl)) {
         uniqueSources.set(q.sourceUrl, { title: q.sourceName, uri: q.sourceUrl });
       }
     }

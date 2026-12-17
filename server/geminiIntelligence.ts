@@ -1,5 +1,5 @@
 import type { GenerateContentResponse } from '@google/genai';
-import { formatQuoteValue, sanitizeGroundingSources } from '../src/lib/marketUtils.ts';
+import { formatQuoteValue, isSafeHttpUrl, sanitizeGroundingSources } from '../src/lib/marketUtils.ts';
 import { sanitizeText } from '../src/lib/validation.ts';
 import type {
   GeminiIntelligenceBrief,
@@ -46,20 +46,26 @@ interface RawIntelligencePayload {
   }>;
 }
 
-function tryParseJsonBrief(rawText: string): RawIntelligencePayload | null {
+function isPlainJsonObject(value: unknown): value is RawIntelligencePayload {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function tryParseJsonBrief(rawText: string): RawIntelligencePayload | null {
   const cleaned = rawText
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '')
     .trim();
 
   try {
-    return JSON.parse(cleaned) as RawIntelligencePayload;
+    const parsed: unknown = JSON.parse(cleaned);
+    return isPlainJsonObject(parsed) ? parsed : null;
   } catch {
     const start = cleaned.indexOf('{');
     const end = cleaned.lastIndexOf('}');
     if (start !== -1 && end > start) {
       try {
-        return JSON.parse(cleaned.slice(start, end + 1)) as RawIntelligencePayload;
+        const parsed: unknown = JSON.parse(cleaned.slice(start, end + 1));
+        return isPlainJsonObject(parsed) ? parsed : null;
       } catch {
         return null;
       }
@@ -72,7 +78,7 @@ function collectSnapshotSources(snapshot: LiveMarketSnapshot): GroundingSource[]
   const seen = new Set<string>();
   const out: GroundingSource[] = [];
   for (const q of snapshot.quotes) {
-    if (!seen.has(q.sourceUrl)) {
+    if (isSafeHttpUrl(q.sourceUrl) && !seen.has(q.sourceUrl)) {
       seen.add(q.sourceUrl);
       out.push({ title: q.sourceName, uri: q.sourceUrl });
     }
@@ -138,7 +144,7 @@ export async function generateGeminiIntelligence(
       status === 429 ||
       status === 400 ||
       msg.includes('RESOURCE_EXHAUSTED') ||
-      msg.includes('googleSearch');
+      ((status === undefined || status === 403 || status === 404) && msg.includes('googleSearch'));
 
     if (!isSearchToolUnsupportedOrQuota) {
       throw err;
@@ -181,18 +187,25 @@ export async function generateGeminiIntelligence(
     : [];
 
   const parsed = tryParseJsonBrief(rawText);
-  if (parsed && (parsed.headline || parsed.marketSummary)) {
+  if (parsed && (typeof parsed.headline === 'string' || typeof parsed.marketSummary === 'string')) {
     const watchlist = Array.isArray(parsed.qaWatchlist)
-      ? parsed.qaWatchlist.slice(0, 4).map((item) => ({
-          title: (sanitizeText(String(item.title || '')) || 'Live market precision check').slice(0, 120),
-          domain: VALID_DOMAINS.has(item.domain as ScreenCategory)
-            ? (item.domain as ScreenCategory)
-            : 'Order Execution',
-          severity: VALID_SEVERITIES.has(item.severity as SeverityLevel)
-            ? (item.severity as SeverityLevel)
-            : 'medium',
-          detail: (sanitizeText(String(item.detail || '')) || 'Verify screen precision against live quote feed.').slice(0, 320),
-        }))
+      ? parsed.qaWatchlist
+          .filter((item): item is NonNullable<typeof item> => Boolean(item) && typeof item === 'object')
+          .slice(0, 4)
+          .map((item) => {
+            const rawDomain = typeof item.domain === 'string' ? item.domain.trim() : '';
+            const rawSeverity = typeof item.severity === 'string' ? item.severity.trim().toLowerCase() : '';
+            return {
+              title: (sanitizeText(String(item.title || '')) || 'Live market precision check').slice(0, 120),
+              domain: VALID_DOMAINS.has(rawDomain as ScreenCategory)
+                ? (rawDomain as ScreenCategory)
+                : 'Order Execution',
+              severity: VALID_SEVERITIES.has(rawSeverity as SeverityLevel)
+                ? (rawSeverity as SeverityLevel)
+                : 'medium',
+              detail: (sanitizeText(String(item.detail || '')) || 'Verify screen precision against live quote feed.').slice(0, 320),
+            };
+          })
       : [];
 
     return {

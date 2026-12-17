@@ -206,6 +206,8 @@ export function createApp(options: AppOptions = {}) {
     });
   });
 
+  let setupInProgress = false;
+
   app.post(
     '/api/auth/setup',
     requireJsonAndSameOrigin,
@@ -214,7 +216,7 @@ export function createApp(options: AppOptions = {}) {
     express.json({ limit: '4kb' }),
     async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
-      if (activeAuthConfig !== null) {
+      if (activeAuthConfig !== null || setupInProgress) {
         res.status(409).json({
           error: 'Workspace access password is already configured.',
         });
@@ -237,12 +239,17 @@ export function createApp(options: AppOptions = {}) {
         return;
       }
 
-      const sessionSecret = resolveSessionSecret();
-      activeAuthConfig = await buildAuthConfigFromPasswordAsync(password, sessionSecret, 'setup');
-      activeSetupToken = null;
-      const token = createSessionToken(activeAuthConfig.sessionSecret);
-      setSessionCookie(res, token, shouldUseSecureCookie(req));
-      res.status(200).json({ configured: true, needsSetup: false, authenticated: true });
+      setupInProgress = true;
+      try {
+        const sessionSecret = resolveSessionSecret();
+        activeAuthConfig = await buildAuthConfigFromPasswordAsync(password, sessionSecret, 'setup');
+        activeSetupToken = null;
+        const token = createSessionToken(activeAuthConfig.sessionSecret);
+        setSessionCookie(res, token, shouldUseSecureCookie(req));
+        res.status(200).json({ configured: true, needsSetup: false, authenticated: true });
+      } finally {
+        setupInProgress = false;
+      }
     }
   );
 
