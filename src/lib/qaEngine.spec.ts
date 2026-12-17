@@ -11,6 +11,7 @@ import {
   flattenFilteredAssertions,
   hasActiveReportFilters,
   runStaticFinancialChecks,
+  splitAnalysisClauses,
 } from './qaEngine.ts';
 import { SAMPLE_COVERAGE_MODULES, SAMPLE_REPORTS } from './sampleData.ts';
 import type { CoverageModule, QaAnalysisRequest, QaAssertion, QaReport } from './types.ts';
@@ -254,6 +255,63 @@ describe('runStaticFinancialChecks', () => {
     const [suffixGuard] = runStaticFinancialChecks(suffixNegated);
     expect(suffixGuard.ruleCode).toBe('FIN-GRD-002');
     expect(suffixGuard.status).toBe('failed');
+  });
+
+  it('scopes negation per clause across contrast pivots, compound lists, and double negations', () => {
+    expect(
+      splitAnalysisClauses(
+        'No confirmation modal, idempotency key, or double-submit lock is implemented. Confirmation modal is missing, but idempotency lock is enforced.'
+      )
+    ).toEqual([
+      'No confirmation modal, idempotency key, or double-submit lock is implemented',
+      'Confirmation modal is missing,',
+      'idempotency lock is enforced',
+    ]);
+
+    // Negated lists across commas and disjunctions must not false-pass
+    const negatedListChecks = runStaticFinancialChecks({
+      screenName: 'Order Ticket',
+      category: 'Order Execution',
+      environment: 'Staging',
+      specification:
+        'We do not use Decimal, BigNumber, or integer minor units. No confirmation modal, idempotency key, or double-submit lock is implemented.',
+      suites: ['precision', 'guardrails'],
+    });
+    expect(negatedListChecks.find((c) => c.ruleCode === 'FIN-PREC-001')?.status).toBe('warning');
+    expect(negatedListChecks.find((c) => c.ruleCode === 'FIN-GRD-002')?.status).toBe('failed');
+
+    // Negated unsafe float mentions do not false-fail; contrast pivots restore positive clause
+    const contrastChecks = runStaticFinancialChecks({
+      screenName: 'Order Ticket',
+      category: 'Order Execution',
+      environment: 'Staging',
+      specification:
+        'Never use parseFloat or toFixed(); we do not use Decimal, but we enforce BigInt integer cents. Confirmation modal and idempotency key are missing.',
+      suites: ['precision', 'guardrails'],
+    });
+    expect(contrastChecks.find((c) => c.ruleCode === 'FIN-PREC-001')?.status).toBe('passed');
+    expect(contrastChecks.find((c) => c.ruleCode === 'FIN-GRD-002')?.status).toBe('failed');
+
+    const independentClauseChecks = runStaticFinancialChecks({
+      screenName: 'Order Ticket',
+      category: 'Order Execution',
+      environment: 'Staging',
+      specification:
+        'There is no idempotency key and confirmation modal is required. Fees displayed and confirmation modal is not missing.',
+      suites: ['guardrails', 'compliance'],
+    });
+    expect(independentClauseChecks.find((c) => c.ruleCode === 'FIN-GRD-002')?.status).toBe('passed');
+    expect(independentClauseChecks.find((c) => c.ruleCode === 'FIN-CMP-003')?.status).toBe('passed');
+
+    const splitComplianceGuard = runStaticFinancialChecks({
+      screenName: 'Order Ticket',
+      category: 'Order Execution',
+      environment: 'Staging',
+      specification: 'Fees displayed and confirmation modal is missing.',
+      suites: ['compliance', 'guardrails'],
+    });
+    expect(splitComplianceGuard.find((c) => c.ruleCode === 'FIN-CMP-003')?.status).toBe('passed');
+    expect(splitComplianceGuard.find((c) => c.ruleCode === 'FIN-GRD-002')?.status).toBe('failed');
   });
 });
 

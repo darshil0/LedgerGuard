@@ -195,7 +195,7 @@ npm run dev
 # Run strict TypeScript type check
 npm run lint
 
-# Run full test suite (36 node:test integration/unit tests + 27 Vitest tests)
+# Run full test suite (36 node:test integration/unit tests + 28 Vitest tests)
 npm run test
 
 # Run Vitest unit suite only

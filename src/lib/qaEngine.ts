@@ -38,69 +38,136 @@ export function computeReportStatus(assertions: QaAssertion[]): {
   return { status, passCount, warningCount, failCount };
 }
 
+const NEGATION_PRECEDING_RE =
+  /\b(?:no|not|never|without|lacks?|lacking|missing|omits?|omitted|omitting|absent|cannot|can't|don't|doesn't|didn't|isn't|aren't|wasn't|weren't|won't|couldn't|shouldn't|skips?|skipped)\b/i;
+
+const DOUBLE_NEGATION_RE =
+  /\b(?:no|not|never|without|don't|doesn't|cannot|can't)\s+(?:hides?|hidden|omits?|omitted|conceals?|skips?|skipped|missing|lacking)\b/i;
+
+const CLAUSE_CONTRAST_SPLIT_RE =
+  /\s*\b(?:but|however|yet|whereas|although|though|instead)\b\s*/i;
+
+const CLAUSE_HAS_VERB_OR_NEG_RE =
+  /(?:\b(?:is|are|was|were|has|have|had|do|does|did|can|will|should|must|uses?|used|using|requires?|required|requiring|includes?|included|including|displays?|displayed|displaying|renders?|rendered|rendering|shows?|shown|showing|supports?|supported|supporting|enforces?|enforced|enforcing|blocks?|blocked|blocking|prevents?|prevented|preventing|rejects?|rejected|rejecting|provides?|provided|providing|implements?|implemented|implementing|handles?|handled|handling|calculates?|computes?|formats?|validates?|checks?|checked|verified|allows?|disables?|disabled|enables?|enabled|locks?|locked|resets?|avoids?)\b|^\s*(?:no|not|never|without|lacks?|missing|omits?)\b)/i;
+
+const SUFFIX_NEGATION_PHRASE_RE =
+  /\b(?:(?:is|are|was|were)\s+(?:missing|omitted|absent|unavailable|skipped|disabled|not\s+(?:implemented|supported|enabled|present|available|shown|displayed|rendered|used|enforced|checked|verified))|(?:is|are|was|were)\s*missing|omitted|absent)\b[\s.]*$/i;
+
+const DISABLED_SAFEGUARD_SUBJECT_RE =
+  /\b(?:confirmation|confirm|modal|dialog|idempotency|check|checks|key|keys|validation|guardrail|guardrails|limit|limits|disclosure|disclosures|lock|locks|review|debounce|two-step)\b/i;
+
+export function splitAnalysisClauses(text: string): string[] {
+  const clauses: string[] = [];
+  const sentences = text.split(/[.;!\n]+/);
+
+  for (const rawSentence of sentences) {
+    const sentence = rawSentence.trim();
+    if (!sentence) continue;
+
+    const contrastParts = sentence.split(CLAUSE_CONTRAST_SPLIT_RE);
+    for (const rawPart of contrastParts) {
+      const part = rawPart.trim();
+      if (!part) continue;
+
+      const tokens = part.split(/(\s*,\s*|\s+\band\b\s+)/i);
+      let current = tokens[0] ?? '';
+
+      for (let i = 1; i < tokens.length; i += 2) {
+        const sep = tokens[i] ?? '';
+        const nextSeg = tokens[i + 1] ?? '';
+        const nextStartsWithDisjunction = /^\s*(?:or|nor)\b/i.test(nextSeg);
+        const nextStartsWithNegation =
+          /^\s*(?:no|not|never|without|lacks?|missing)\b/i.test(nextSeg);
+        const shouldSplit =
+          !nextStartsWithDisjunction &&
+          CLAUSE_HAS_VERB_OR_NEG_RE.test(nextSeg) &&
+          (CLAUSE_HAS_VERB_OR_NEG_RE.test(current) || nextStartsWithNegation);
+
+        if (shouldSplit) {
+          if (current.trim()) clauses.push(current.trim());
+          current = nextSeg;
+        } else {
+          current += `${sep}${nextSeg}`;
+        }
+      }
+
+      if (current.trim()) {
+        clauses.push(current.trim());
+      }
+    }
+  }
+
+  return clauses;
+}
+
+export function isTermNegatedInClause(
+  clause: string,
+  matchStart: number,
+  matchText: string,
+  extraNegationRe?: RegExp
+): boolean {
+  const before = clause.slice(0, matchStart);
+  const effectiveBefore = DOUBLE_NEGATION_RE.test(before)
+    ? before.replace(new RegExp(DOUBLE_NEGATION_RE.source, 'gi'), ' ')
+    : before;
+
+  if (
+    NEGATION_PRECEDING_RE.test(effectiveBefore) ||
+    (extraNegationRe && extraNegationRe.test(effectiveBefore))
+  ) {
+    return true;
+  }
+
+  if (/^disable/i.test(matchText) && DISABLED_SAFEGUARD_SUBJECT_RE.test(before)) {
+    return true;
+  }
+
+  const after = clause.slice(matchStart + matchText.length);
+  if (
+    !/^disable/i.test(matchText) &&
+    !DOUBLE_NEGATION_RE.test(after) &&
+    SUFFIX_NEGATION_PHRASE_RE.test(after)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function mentionsPositiveTerm(
+  text: string,
+  terms: RegExp,
+  extraNegationRe?: RegExp
+): boolean {
+  const flags = terms.flags.includes('g') ? terms.flags : `${terms.flags}g`;
+  return splitAnalysisClauses(text).some((clause) => {
+    const matcher = new RegExp(terms.source, flags);
+    let match: RegExpExecArray | null;
+    while ((match = matcher.exec(clause)) !== null) {
+      if (!isTermNegatedInClause(clause, match.index, match[0], extraNegationRe)) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
 export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] {
   const spec = req.specification;
   const specLower = spec.toLowerCase();
   const assertions: QaAssertion[] = [];
 
-  const NEGATION_PRECEDING_RE = /\b(?:no|not|never|without|lacks?|missing|omits?|omitted|absent)\b/i;
-  const DOUBLE_NEGATION_VERB_RE = /\b(?:no|not|never)\s+(?:hides?|omits?|conceals?|skips?)\s*$/i;
-  const SUFFIX_MISSING_RE =
-    /^\s*(?:modal|dialog|step|check|checks|key|keys|validation|screen|flow|banner|control|warning)?\s*(?:is|are|was|were)?\s*(?:missing|omitted|absent|unavailable|skipped)\b/i;
-  const SUFFIX_DISABLED_RE =
-    /^\s*(?:modal|dialog|step|check|checks|key|keys|validation|guardrail|guardrails)?\s*(?:is|are|was|were)\s*disabled\b/i;
-  const DISABLED_SAFEGUARD_SUBJECT_RE =
-    /\b(?:confirmation|confirm|modal|dialog|idempotency|check|checks|key|keys|validation|guardrail|guardrails|limit|limits|disclosure|disclosures)\s+(?:is|are|was|were)?\s*$/i;
-
-  const isTermNegatedInClause = (clause: string, matchStart: number, matchText: string): boolean => {
-    const before = clause.slice(0, matchStart);
-    const wordsBefore = before.trim().split(/\s+/).filter(Boolean);
-    const recentBefore = wordsBefore.slice(-6).join(' ');
-
-    if (
-      recentBefore &&
-      NEGATION_PRECEDING_RE.test(recentBefore) &&
-      !DOUBLE_NEGATION_VERB_RE.test(recentBefore)
-    ) {
-      return true;
-    }
-
-    if (/^disable/i.test(matchText) && DISABLED_SAFEGUARD_SUBJECT_RE.test(recentBefore)) {
-      return true;
-    }
-
-    const after = clause.slice(matchStart + matchText.length, matchStart + matchText.length + 40);
-    if (SUFFIX_MISSING_RE.test(after)) {
-      return true;
-    }
-    if (!/^disable/i.test(matchText) && SUFFIX_DISABLED_RE.test(after)) {
-      return true;
-    }
-    return false;
-  };
-
-  const mentionsPositive = (text: string, terms: RegExp): boolean => {
-    const flags = terms.flags.includes('g') ? terms.flags : `${terms.flags}g`;
-    return text.split(/[,.;!\n]+/).some((clause) => {
-      const matcher = new RegExp(terms.source, flags);
-      let match: RegExpExecArray | null;
-      while ((match = matcher.exec(clause)) !== null) {
-        if (!isTermNegatedInClause(clause, match.index, match[0])) {
-          return true;
-        }
-      }
-      return false;
-    });
-  };
-
   if (req.suites.includes('precision')) {
-    const usesUnsafeFloat =
-      /\b(parseFloat|toFixed)\b/.test(spec) ||
-      /\b0\.1\s*\+\s*0\.2\b/.test(spec) ||
-      /\bnumber\s*\*\s*\d+\.\d+/i.test(spec);
+    const unsafeFloatPattern =
+      /\b(?:parseFloat|toFixed)\b|\b0\.1\s*\+\s*0\.2\b|\bnumber\s*\*\s*\d+\.\d+/i;
+    const usesUnsafeFloat = mentionsPositiveTerm(
+      spec,
+      unsafeFloatPattern,
+      /\bavoids?|avoided|avoiding\b/i
+    );
     const safeDecimalPattern =
       /\b(decimal|big\.?js|bignumber|bigint|cents|minorunits|bps|integer)\b/i;
-    const usesSafeDecimal = mentionsPositive(spec, safeDecimalPattern);
+    const usesSafeDecimal = mentionsPositiveTerm(spec, safeDecimalPattern);
 
     assertions.push({
       id: 'static-prec-01',
@@ -131,7 +198,7 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
       const guardrailPattern =
         /\b(idempoten\w*|confirm\w*|two-step|modal|review\w*|disable\w*|debounced?|lock\w*)\b/i;
       const hasIdempotencyOrConfirm =
-        mentionsPositive(specLower, guardrailPattern);
+        mentionsPositiveTerm(specLower, guardrailPattern);
 
       assertions.push({
         id: 'static-guard-01',
@@ -154,7 +221,7 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
   if (req.suites.includes('compliance')) {
     const disclosurePattern =
       /\b(fees?|commissions?|slippage|disclosure\w*|apr|risk|terms|spreads?|cutoffs?)\b/i;
-    const hasDisclosures = mentionsPositive(specLower, disclosurePattern);
+    const hasDisclosures = mentionsPositiveTerm(specLower, disclosurePattern);
 
     assertions.push({
       id: 'static-comp-01',
@@ -176,7 +243,7 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
   if (req.suites.includes('accessibility')) {
     const a11yPattern =
       /\b(tabular-nums|aria-[\w-]*|labels?|contrast|wcag|keyboard|focus|screen reader)\b/i;
-    const hasA11yTokens = mentionsPositive(specLower, a11yPattern);
+    const hasA11yTokens = mentionsPositiveTerm(specLower, a11yPattern);
 
     assertions.push({
       id: 'static-a11y-01',
@@ -198,7 +265,7 @@ export function runStaticFinancialChecks(req: QaAnalysisRequest): QaAssertion[] 
   if (req.suites.includes('edge-cases')) {
     const boundsPattern =
       /\b(min|max|zeros?|negatives?|empt\w*|stale|timeout|offline|nan|limits?|insufficient)\b/i;
-    const hasBounds = mentionsPositive(specLower, boundsPattern);
+    const hasBounds = mentionsPositiveTerm(specLower, boundsPattern);
 
     assertions.push({
       id: 'static-edge-01',
