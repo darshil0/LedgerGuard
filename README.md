@@ -28,7 +28,7 @@ LedgerGuard QA is an AI-powered financial verification dashboard for auditing tr
 
 ## Getting Started
 
-**Prerequisites**: Node.js `>=22.18` (native TypeScript execution is used by the production `start` script) and Bun (CI installs with the committed `bun.lock`).
+**Prerequisites**: Node.js at least `22.18` (native TypeScript execution is used by the production `start` script; CI runs Node `22.x`) and Bun `1.4.5` (CI installs with the committed `bun.lock`).
 
 1. Install dependencies: `bun install --frozen-lockfile` (or `npm install`).
 2. Copy `.env.example` to `.env`. Set `GEMINI_API_KEY` to enable live Gemini audits and intelligence briefs.
@@ -47,10 +47,10 @@ See [Environment Variables](#environment-variables) for the full list and [Scrip
 - Supports persistent dark (default) and light theme toggling stored in `localStorage`.
 
 ### Overview Dashboard (`OverviewView`)
-- **Market Reference Pulse**: Shows live BTC-USD and ETH-USD spot quotes, daily FX reference rates, and U.S. Treasury average interest rates alongside feed health, a stale-snapshot age indicator, and manual refresh controls.
+- **Market Reference Pulse**: Displays a compact five-instrument pulse bar (`BTC-USD`, `ETH-USD`, `EUR/USD`, `USD/JPY`, and `US Treasury Bills`) alongside feed health, a stale-snapshot age indicator, and manual refresh controls (`SOL-USD` is also fetched from Coinbase and shown with full quote and spread details in **Market Feeds & AI**).
 - **KPI Summary Strip**: Tracks user-generated audit pass rate, critical/high blockers, an illustrative unweighted module branch-coverage baseline (`CoverageView` displays `N/A` for weighted branch coverage until raw covered/total counts are supplied), and mean audit latency. Built-in sample audits are excluded by default and can be toggled explicitly.
 - **Outcome & Coverage Charts (`Charts`)**: Compares `Passed` / `Warning` / `Failed` assertion counts for user-generated audits. Bundled coverage modules are illustrative baselines, not live CI telemetry.
-- **Interactive Severity Breakdown (`SeverityBreakdownChart`)**: Recharts visualization grouping non-passing assertions by **Critical**, **Warning**, and **Info** across **Bar** and **Donut** modes, with custom tooltips, interactive bar/slice/legend filters, and one-click drill-down into matching reports.
+- **Interactive Severity Breakdown (`SeverityBreakdownChart`)**: Recharts visualization bucketing non-passing assertions (`failed` and `warning` statuses across raw `critical`, `high`, `medium`, `low` severities) into **Critical** (`failed` with `critical` or `high`), **Warning** (`failed` with `medium`, plus `warning` with `critical`, `high`, or `medium`), and **Info** (`failed` or `warning` with `low`) across **Bar** and **Donut** modes, with custom tooltips, interactive bar/slice/legend filters, and one-click drill-down into matching reports.
 - **Screen Audit Ledger**: Filterable by text query, domain category, and pass/warning/failed status.
 
 ### Market Feeds & AI (`MarketFeedView`)
@@ -220,7 +220,7 @@ All API responses enforce `Cache-Control: no-store` and `Cross-Origin-Resource-P
 
 ## Environment Variables
 
-Configure runtime variables via `.env` or server environment configuration (see `.env.example`). LedgerGuard requires Node.js `>=22.18` for native TypeScript execution in the production `start` script.
+Configure runtime variables via `.env` or server environment configuration (see `.env.example`). LedgerGuard requires Node.js at least `22.18` for native TypeScript execution in the production `start` script.
 
 | Variable | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -228,10 +228,11 @@ Configure runtime variables via `.env` or server environment configuration (see 
 | `LEDGERGUARD_SETUP_TOKEN` | Optional | Auto-generated | One-time token protecting first-run `POST /api/auth/setup`. When omitted, a token is generated and printed in the server startup logs. |
 | `LEDGERGUARD_SESSION_SECRET` | Optional in development; set in production | Random per process | Session signing secret, at least 32 random characters. Set it in production so sessions stay valid across restarts. Invalid, short, or whitespace-only values throw `AuthConfigError` at startup. |
 | `GEMINI_API_KEY` | Required for live Gemini features | None | Server-side Google Gemini API key for live audits and intelligence briefs. Never exposed client-side. |
-| `GEMINI_MODEL` | Optional | `gemini-4-hydrogen` | Gemini model override. The active model is logged at server startup. |
+| `GEMINI_MODEL` | Optional | `gemini-4-hydrogen` | Gemini model override. The active model is logged at server startup (note: short-term GA model IDs are subject to provider retirement policies). |
 | `STRICT_GEMINI_MODEL_CHECK` | Optional | Enabled | By default, startup fails on an HTTP `404` from the model check when `GEMINI_API_KEY` is configured. Set to `"false"` to log a warning instead. |
 | `TRUST_PROXY_HOPS` | Optional | `0` | Integer `0`–`5`. Leave at `0` unless deployed behind a configured trusted reverse proxy. |
 | `PORT` | Optional | `3000` | Server port override. |
+| `DISABLE_HMR` | Optional | Unset | Set to `"true"` in development to disable Vite HMR and file watching (`vite.config.ts`). |
 
 ---
 
@@ -247,11 +248,8 @@ npm run dev
 # Run strict TypeScript type check
 npm run lint
 
-# Run unified Vitest test suite (server, library, and UI component tests)
+# Run unified Vitest test suite across server, library, and UI component tests (alias: npm run test:unit)
 npm test
-
-# Run Vitest unit suite
-npm run test:unit
 
 # Run Vitest with v8 coverage report (thresholds enforced in vitest.config.ts)
 npm run test:coverage
