@@ -67,6 +67,7 @@ export function RunCheckView({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitControllerRef = useRef<AbortController | null>(null);
+  const fileReadSeqRef = useRef(0);
 
   useEffect(
     () => () => {
@@ -123,6 +124,7 @@ export function RunCheckView({
   }
 
   function clearScreenshot() {
+    fileReadSeqRef.current += 1;
     setScreenshotPreviewUrl(null);
     setScreenshotBase64(undefined);
     setScreenshotMimeType(undefined);
@@ -140,6 +142,8 @@ export function RunCheckView({
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
+
+    const readSeq = ++fileReadSeqRef.current;
 
     if (!ALLOWED_SCREENSHOT_MIMES.includes(file.type as (typeof ALLOWED_SCREENSHOT_MIMES)[number])) {
       setFieldErrors((prev) => ({
@@ -170,6 +174,7 @@ export function RunCheckView({
 
     const reader = new FileReader();
     reader.onload = () => {
+      if (readSeq !== fileReadSeqRef.current) return;
       const result = typeof reader.result === 'string' ? reader.result : '';
       const commaIdx = result.indexOf(',');
       const rawBase64 = commaIdx === -1 ? '' : result.slice(commaIdx + 1).trim();
@@ -195,6 +200,7 @@ export function RunCheckView({
       });
     };
     reader.onerror = () => {
+      if (readSeq !== fileReadSeqRef.current) return;
       event.target.value = '';
       setFieldErrors((prev) => ({
         ...prev,

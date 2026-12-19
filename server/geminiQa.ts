@@ -27,6 +27,7 @@ import {
   withGeminiRetry,
 } from './geminiClient.ts';
 import { summarizeSnapshotForPrompt } from './marketData.ts';
+import { sanitizeErrorForLog } from './logging.ts';
 
 export {
   GeminiConfigError,
@@ -147,7 +148,7 @@ export function normalizeGeminiAssertions(
     const mappedStatus = STATUS_ALIASES[rawStatus];
     if (!mappedStatus) {
       console.warn(
-        `[Gemini QA] Unknown assertion status "${rawStatus || 'empty'}" defaulted to "warning".`
+        `[Gemini QA] Unknown assertion status "${sanitizeErrorForLog(rawStatus || 'empty').slice(0, 40)}" defaulted to "warning".`
       );
     }
     const status = mappedStatus ?? 'warning';
@@ -156,11 +157,12 @@ export function normalizeGeminiAssertions(
     const hasValidSeverity = VALID_SEVERITIES.has(rawSeverity as SeverityLevel);
     if (!hasValidSeverity) {
       console.warn(
-        `[Gemini QA] Unknown assertion severity "${rawSeverity || 'empty'}" defaulted to "medium".`
+        `[Gemini QA] Unknown assertion severity "${sanitizeErrorForLog(rawSeverity || 'empty').slice(0, 40)}" defaulted to "medium".`
       );
     }
     const severity = hasValidSeverity ? (rawSeverity as SeverityLevel) : 'medium';
-    const title = (sanitizeText(String(item.title || '')) || 'Financial screen verification').slice(0, 140);
+    const asText = (value: unknown): string => (typeof value === 'string' ? value : '');
+    const title = (sanitizeText(asText(item.title)) || 'Financial screen verification').slice(0, 140);
 
     return {
       id: `ai-${randomUUID()}`,
@@ -169,9 +171,9 @@ export function normalizeGeminiAssertions(
       suite,
       status,
       severity,
-      expected: (sanitizeText(String(item.expected || '')) || 'Expected invariant satisfied.').slice(0, 400),
-      actual: (sanitizeText(String(item.actual || '')) || 'Observed behavior from specification.').slice(0, 400),
-      remediation: (sanitizeText(String(item.remediation || '')) || 'Review and add unit test coverage.').slice(0, 400),
+      expected: (sanitizeText(asText(item.expected)) || 'Expected invariant satisfied.').slice(0, 400),
+      actual: (sanitizeText(asText(item.actual)) || 'Observed behavior from specification.').slice(0, 400),
+      remediation: (sanitizeText(asText(item.remediation)) || 'Review and add unit test coverage.').slice(0, 400),
       source: 'gemini',
     };
   });
@@ -423,7 +425,7 @@ export async function analyzeFinancialScreen(
     warningCount: counts.warningCount,
     failCount: counts.failCount,
     summary:
-      (parsed.summary && sanitizeText(String(parsed.summary)).slice(0, 1000)) ||
+      (typeof parsed.summary === 'string' && sanitizeText(parsed.summary).slice(0, 1000)) ||
       `Completed ${combinedAssertions.length} checks across ${req.suites.length} QA suites.`,
     suitesRun: req.suites,
     assertions: combinedAssertions,

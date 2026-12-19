@@ -84,6 +84,12 @@ describe('reportStorage (F1 & F4)', () => {
 
     const badDate = makeReport({ executedAt: 'not-an-iso-timestamp' });
     expect(isValidStoredReport(badDate)).toBe(false);
+
+    const mismatchedCounts = makeReport({ passCount: 2, warningCount: 0, failCount: 0 });
+    expect(isValidStoredReport(mismatchedCounts)).toBe(false);
+
+    const fractionalCount = makeReport({ passCount: 1.5, warningCount: 0, failCount: 0 });
+    expect(isValidStoredReport(fractionalCount)).toBe(false);
   });
 
   it('quarantines corrupt reports without clobbering raw storage on initial read', () => {

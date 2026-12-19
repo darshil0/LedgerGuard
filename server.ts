@@ -145,13 +145,15 @@ export function getTrustProxyHops(raw = process.env.TRUST_PROXY_HOPS): number {
   return hops;
 }
 
-function shouldUseSecureCookie(req: Request): boolean {
+function shouldUseSecureCookie(req: Request, trustProxyHops = 0): boolean {
   if (isProduction || req.secure) {
     return true;
   }
-  const forwardedProto = req.headers['x-forwarded-proto'];
-  if (typeof forwardedProto === 'string') {
-    return forwardedProto.split(',')[0]?.trim().toLowerCase() === 'https';
+  if (trustProxyHops > 0) {
+    const forwardedProto = req.headers['x-forwarded-proto'];
+    if (typeof forwardedProto === 'string') {
+      return forwardedProto.split(',')[0]?.trim().toLowerCase() === 'https';
+    }
   }
   return false;
 }
@@ -159,7 +161,8 @@ function shouldUseSecureCookie(req: Request): boolean {
 export function createApp(options: AppOptions = {}) {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', getTrustProxyHops());
+  const trustProxyHops = getTrustProxyHops();
+  app.set('trust proxy', trustProxyHops);
 
   let activeAuthConfig: AuthConfig | null =
     options.authConfig === undefined ? readAuthConfig() : options.authConfig;
@@ -170,12 +173,13 @@ export function createApp(options: AppOptions = {}) {
         ? options.setupToken
         : generateSetupToken();
 
+  const shouldSecureCookieForReq = (req: Request) => shouldUseSecureCookie(req, trustProxyHops);
+
   const requireAuthenticated = createAuthenticationMiddleware(
     () => activeAuthConfig,
-    shouldUseSecureCookie
+    shouldSecureCookieForReq
   );
 
-  const trustProxyHops = getTrustProxyHops();
   let warnedXForwardedFor = false;
   const securityHeaders = buildSecurityHeaders(isProduction);
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -286,7 +290,7 @@ export function createApp(options: AppOptions = {}) {
         activeAuthConfig = await buildAuthConfigFromPasswordAsync(password, sessionSecret, 'setup');
         activeSetupToken = null;
         const token = createSessionToken(activeAuthConfig.sessionSecret);
-        setSessionCookie(res, token, shouldUseSecureCookie(req));
+        setSessionCookie(res, token, shouldSecureCookieForReq(req));
         res.status(200).json({ configured: true, authenticated: true });
       } finally {
         setupInProgress = false;
@@ -327,7 +331,7 @@ export function createApp(options: AppOptions = {}) {
       }
       loginBackoff.recordSuccess(clientKey);
       const token = createSessionToken(activeAuthConfig.sessionSecret);
-      setSessionCookie(res, token, shouldUseSecureCookie(req));
+      setSessionCookie(res, token, shouldSecureCookieForReq(req));
       res.status(200).json({ configured: true, authenticated: true });
     }
   );
@@ -341,7 +345,7 @@ export function createApp(options: AppOptions = {}) {
       if (activeAuthConfig) {
         revokeSessionFromRequest(req, activeAuthConfig);
       }
-      clearSessionCookie(res, shouldUseSecureCookie(req));
+      clearSessionCookie(res, shouldSecureCookieForReq(req));
       res.status(200).json({ authenticated: false });
     }
   );

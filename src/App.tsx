@@ -68,6 +68,7 @@ export default function App() {
       : null
   );
   const marketRequestController = useRef<AbortController | null>(null);
+  const healthControllerRef = useRef<AbortController | null>(null);
   const healthCheckStartedRef = useRef(false);
   const hasUserMutatedReportsRef = useRef(false);
   const isSigningOutRef = useRef(false);
@@ -77,6 +78,10 @@ export default function App() {
       const controller = marketRequestController.current;
       marketRequestController.current = null;
       controller?.abort('unmounted');
+
+      const healthController = healthControllerRef.current;
+      healthControllerRef.current = null;
+      healthController?.abort('unmounted');
     },
     []
   );
@@ -156,9 +161,14 @@ export default function App() {
 
   const checkApiHealth = useCallback(async () => {
     setHealthError(null);
+    healthControllerRef.current?.abort('superseded');
+    const controller = new AbortController();
+    healthControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 5_000);
     try {
-      const res = await fetch('/api/health', { signal: AbortSignal.timeout(5_000) });
+      const res = await fetch('/api/health', { signal: controller.signal });
       const data = await readJsonResponse<{ geminiConfigured?: boolean; error?: string }>(res);
+      if (healthControllerRef.current !== controller) return;
       if (!res.ok) {
         throw new Error(data.error ?? `Health check returned HTTP ${res.status}.`);
       }
@@ -166,10 +176,22 @@ export default function App() {
         setGeminiConfigured(data.geminiConfigured);
       }
     } catch (error: unknown) {
+      if (healthControllerRef.current !== controller) return;
       healthCheckStartedRef.current = false;
-      const message = error instanceof Error ? error.message : 'Unable to reach health endpoint.';
+      const message = controller.signal.aborted
+        ? controller.signal.reason === 'timeout'
+          ? 'Health check request timed out.'
+          : 'Health check request was cancelled.'
+        : error instanceof Error
+          ? error.message
+          : 'Unable to reach health endpoint.';
       setHealthError(message);
       console.warn('Health check failed:', message);
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (healthControllerRef.current === controller) {
+        healthControllerRef.current = null;
+      }
     }
   }, []);
 
@@ -212,6 +234,10 @@ export default function App() {
         const loaded = readStoredCustomReports();
         if (event.key === null && event.newValue === null && loaded.reports.length === 0) {
           setCustomReports([]);
+          return;
+        }
+        if (event.key === CUSTOM_REPORTS_STORAGE_KEY) {
+          setCustomReports(loaded.reports);
           return;
         }
         setCustomReports((prev) => mergeReportsById(prev, loaded.reports));
@@ -260,6 +286,10 @@ export default function App() {
     isSigningOutRef.current = true;
     hasUserMutatedReportsRef.current = false;
     healthCheckStartedRef.current = false;
+    healthControllerRef.current?.abort('signout');
+    healthControllerRef.current = null;
+    marketRequestController.current?.abort('signout');
+    marketRequestController.current = null;
     setMarketSnapshot(null);
     setGeminiConfigured(null);
     setHealthError(null);

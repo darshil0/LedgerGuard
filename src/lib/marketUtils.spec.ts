@@ -106,7 +106,7 @@ describe('sanitizeGroundingSources', () => {
       { web: { uri: '   ', title: 'Blank URI' } },
       { web: { uri: 'javascript:alert(1)', title: 'XSS' } },
       { web: { uri: 'https://user:pw@evil.example/data', title: 'Creds' } },
-      { web: { uri: ' https://www.ecb.europa.eu/stats ', title: '  ECB FX Reference  ' } },
+      { web: { uri: ' https://www.ecb.europa.eu/stats ', title: '  ECB\u202E\u0007 FX Reference  ' } },
       { web: { uri: 'https://www.ecb.europa.eu/stats', title: 'Duplicate ECB' } },
       { web: { uri: 'https://fiscaldata.treasury.gov/datasets', title: '   ' } },
       { web: { uri: 'http://rates.example.org/yield' } },

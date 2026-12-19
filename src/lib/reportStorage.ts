@@ -51,7 +51,7 @@ export function isValidStoredAssertion(item: unknown): item is QaAssertion {
 export function isValidStoredReport(item: unknown): item is QaReport {
   if (!item || typeof item !== 'object') return false;
   const r = item as Record<string, unknown>;
-  return (
+  const hasValidHeader =
     typeof r.id === 'string' &&
     r.id.trim().length > 0 &&
     typeof r.screenName === 'string' &&
@@ -63,13 +63,13 @@ export function isValidStoredReport(item: unknown): item is QaReport {
       r.environment === 'Sandbox') &&
     (r.status === 'passed' || r.status === 'warning' || r.status === 'failed') &&
     typeof r.passCount === 'number' &&
-    Number.isFinite(r.passCount) &&
+    Number.isInteger(r.passCount) &&
     r.passCount >= 0 &&
     typeof r.warningCount === 'number' &&
-    Number.isFinite(r.warningCount) &&
+    Number.isInteger(r.warningCount) &&
     r.warningCount >= 0 &&
     typeof r.failCount === 'number' &&
-    Number.isFinite(r.failCount) &&
+    Number.isInteger(r.failCount) &&
     r.failCount >= 0 &&
     typeof r.durationMs === 'number' &&
     Number.isFinite(r.durationMs) &&
@@ -85,8 +85,20 @@ export function isValidStoredReport(item: unknown): item is QaReport {
       r.source === 'gemini' ||
       r.source === 'static' ||
       r.source === 'mixed') &&
-    Array.isArray(r.assertions) &&
-    r.assertions.every(isValidStoredAssertion)
+    Array.isArray(r.assertions);
+
+  if (!hasValidHeader) return false;
+
+  const counts = { passed: 0, warning: 0, failed: 0 };
+  for (const assertion of r.assertions as unknown[]) {
+    if (!isValidStoredAssertion(assertion)) return false;
+    counts[assertion.status] += 1;
+  }
+
+  return (
+    r.passCount === counts.passed &&
+    r.warningCount === counts.warning &&
+    r.failCount === counts.failed
   );
 }
 

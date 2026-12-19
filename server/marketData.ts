@@ -258,10 +258,14 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     for (const entry of mapping) {
       const row = cgData[entry.id];
       if (row && typeof row === 'object' && typeof row.usd === 'number' && Number.isFinite(row.usd) && row.usd > 0) {
-        const updatedAtMs =
-          typeof row.last_updated_at === 'number' && row.last_updated_at > 0
+        const rawUpdatedAtMs =
+          typeof row.last_updated_at === 'number' &&
+          Number.isFinite(row.last_updated_at) &&
+          row.last_updated_at > 0
             ? row.last_updated_at * 1000
             : now;
+        const parsedDate = new Date(rawUpdatedAtMs);
+        const updatedAtMs = Number.isFinite(parsedDate.getTime()) ? parsedDate.getTime() : now;
         coingeckoPrices[entry.symbol] = { price: row.usd, updatedAtMs };
         const ts = new Date(updatedAtMs).toISOString();
         cgQuotes.push({
@@ -272,7 +276,9 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
           decimals: entry.decimals,
           unitPrefix: '$',
           change24hPct:
-            typeof row.usd_24h_change === 'number' ? roundHalfEven(row.usd_24h_change, 2) : null,
+            typeof row.usd_24h_change === 'number' && Number.isFinite(row.usd_24h_change)
+              ? roundHalfEven(row.usd_24h_change, 2)
+              : null,
           sourceName: 'CoinGecko Aggregated Index',
           sourceUrl: 'https://www.coingecko.com/',
           asOf: ts,
@@ -326,7 +332,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     const rates = fxRes.value.data.rates;
     const fxDate = normalizeIsoAsOf(fxRes.value.data.date, fetchedAt);
 
-    if (typeof rates.EUR === 'number' && rates.EUR > 0) {
+    if (typeof rates.EUR === 'number' && Number.isFinite(rates.EUR) && rates.EUR > 0) {
       fxQuotes.push({
         id: 'ecb-eur-usd',
         symbol: 'EUR/USD',
@@ -338,7 +344,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         asOf: fxDate,
       });
     }
-    if (typeof rates.GBP === 'number' && rates.GBP > 0) {
+    if (typeof rates.GBP === 'number' && Number.isFinite(rates.GBP) && rates.GBP > 0) {
       fxQuotes.push({
         id: 'ecb-gbp-usd',
         symbol: 'GBP/USD',
@@ -350,7 +356,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         asOf: fxDate,
       });
     }
-    if (typeof rates.JPY === 'number' && rates.JPY > 0) {
+    if (typeof rates.JPY === 'number' && Number.isFinite(rates.JPY) && rates.JPY > 0) {
       fxQuotes.push({
         id: 'ecb-usd-jpy',
         symbol: 'USD/JPY',
@@ -362,7 +368,7 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         asOf: fxDate,
       });
     }
-    if (typeof rates.CHF === 'number' && rates.CHF > 0) {
+    if (typeof rates.CHF === 'number' && Number.isFinite(rates.CHF) && rates.CHF > 0) {
       fxQuotes.push({
         id: 'ecb-usd-chf',
         symbol: 'USD/CHF',
@@ -418,8 +424,9 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       if (!wanted.has(desc) || seenSecurities.has(desc)) {
         continue;
       }
-      const rate = Number(row.avg_interest_rate_amt);
-      if (Number.isFinite(rate)) {
+      const rawRate = typeof row.avg_interest_rate_amt === 'string' ? row.avg_interest_rate_amt.trim() : '';
+      const rate = rawRate !== '' ? Number(rawRate) : Number.NaN;
+      if (Number.isFinite(rate) && rate >= 0) {
         seenSecurities.add(desc);
         trQuotes.push({
           id: `ust-${desc.toLowerCase().replace(/\s+/g, '-')}`,
@@ -515,7 +522,11 @@ async function collectLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     sources,
   };
 
-  const snapshotFetchedMs = anyFreshSource ? now : cachedSnapshot?.fetchedAtMs ?? oldestUsedFetchedAtMs;
+  const snapshotFetchedMs = isStaleSnapshot
+    ? oldestUsedFetchedAtMs
+    : anyFreshSource
+      ? now
+      : cachedSnapshot?.fetchedAtMs ?? oldestUsedFetchedAtMs;
   cachedSnapshot = {
     data: snapshot,
     fetchedAtMs: snapshotFetchedMs,

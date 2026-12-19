@@ -118,25 +118,16 @@ function validateEnvAuthInputs(): { password: string; sessionSecret: string } | 
   const rawSecret = process.env.LEDGERGUARD_SESSION_SECRET;
 
   // Fail closed whenever LEDGERGUARD_SESSION_SECRET is set (even whitespace) to a weak/placeholder value
-  if (rawSecret !== undefined && rawSecret !== '') {
-    const trimmedSecret = rawSecret.trim();
-    if (PLACEHOLDER_SECRETS.has(trimmedSecret) || trimmedSecret.length < MIN_SESSION_SECRET_LENGTH) {
-      throw new AuthConfigError(
-        `LEDGERGUARD_SESSION_SECRET must be at least ${MIN_SESSION_SECRET_LENGTH} non-placeholder characters.`
-      );
-    }
-  }
+  const sessionSecret = resolveSessionSecret(rawSecret);
 
   // Fail closed whenever LEDGERGUARD_ACCESS_PASSWORD is set (even whitespace) to a weak/placeholder value
   if (rawPassword !== undefined && rawPassword !== '') {
-    const candidate = rawPassword.trim();
-    if (!isValidPasswordCandidate(rawPassword) || !isValidPasswordCandidate(candidate)) {
+    if (!isValidPasswordCandidate(rawPassword)) {
       throw new AuthConfigError(
         `LEDGERGUARD_ACCESS_PASSWORD must be ${MIN_PASSWORD_LENGTH} to ${MAX_PASSWORD_LENGTH} non-placeholder characters.`
       );
     }
-    const sessionSecret = resolveSessionSecret(rawSecret);
-    return { password: candidate, sessionSecret };
+    return { password: rawPassword, sessionSecret };
   }
 
   return null;
@@ -179,9 +170,19 @@ export async function verifyAccessPassword(
   return timingSafeEqual(candidateHash, config.passwordHash);
 }
 
+const PLACEHOLDER_SETUP_TOKENS = new Set([
+  'replace-with-a-random-setup-token-at-least-16-chars',
+]);
+
 export function generateSetupToken(): string {
-  const explicit = process.env.LEDGERGUARD_SETUP_TOKEN?.trim();
-  if (explicit && explicit.length >= 16) {
+  const rawExplicit = process.env.LEDGERGUARD_SETUP_TOKEN;
+  if (rawExplicit !== undefined && rawExplicit !== '') {
+    const explicit = rawExplicit.trim();
+    if (explicit.length < 16 || PLACEHOLDER_SETUP_TOKENS.has(explicit)) {
+      throw new AuthConfigError(
+        'LEDGERGUARD_SETUP_TOKEN must be at least 16 non-placeholder characters when configured.'
+      );
+    }
     return explicit;
   }
   return randomBytes(24).toString('hex');
@@ -248,6 +249,8 @@ export function inspectSessionToken(
       typeof parsed.exp === 'number' &&
       Number.isFinite(parsed.exp) &&
       typeof parsed.iat === 'number' &&
+      Number.isFinite(parsed.iat) &&
+      parsed.iat <= parsed.exp &&
       typeof parsed.jti === 'string' &&
       parsed.jti.length > 0 &&
       Date.now() < parsed.exp;
@@ -262,6 +265,8 @@ export function verifySessionToken(token: string, sessionSecret: string): boolea
   return inspectSessionToken(token, sessionSecret).valid;
 }
 
+const revokedPruneTimestamps = new WeakMap<AuthConfig, number>();
+
 export function revokeSessionFromRequest(req: Pick<Request, 'headers'>, config: AuthConfig): void {
   const cookies = parseCookieHeader(req.headers.cookie);
   const cookieToken = cookies[SESSION_COOKIE_NAME];
@@ -271,7 +276,9 @@ export function revokeSessionFromRequest(req: Pick<Request, 'headers'>, config: 
 
   const now = Date.now();
   config.revokedJtis.set(inspected.jti, inspected.exp);
-  if (config.revokedJtis.size > 500) {
+  const lastPruned = revokedPruneTimestamps.get(config) ?? 0;
+  if (config.revokedJtis.size > 500 && now - lastPruned > 30_000) {
+    revokedPruneTimestamps.set(config, now);
     for (const [jti, exp] of config.revokedJtis.entries()) {
       if (exp <= now) {
         config.revokedJtis.delete(jti);

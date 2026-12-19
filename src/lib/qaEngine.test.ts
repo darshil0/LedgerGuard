@@ -51,6 +51,7 @@ test('isValidTargetRoute blocks unsafe protocols and accepts valid paths/URLs', 
   assert.equal(isValidTargetRoute('javascript:void(0)'), false);
   assert.equal(isValidTargetRoute('data:text/html,hi'), false);
   assert.equal(isValidTargetRoute('//evil.example.com'), false);
+  assert.equal(isValidTargetRoute('/\\evil.example.com'), false);
 });
 
 test('validateQaRequest accepts valid payload and deduplicates suites', () => {
@@ -575,5 +576,58 @@ test('roundHalfEven and market formatting use banker rounding', () => {
   );
   assert.equal(computeSpreadBps(100, 100.5), 49.88);
 });
+
+test('strict base64 validation, expanded secret redaction, and direct assertion metrics counting', () => {
+  const valid1x1PngBase64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x02, 0x00, 0x00, 0x00,
+  ]).toString('base64');
+  const corruptedBase64 = `${valid1x1PngBase64}AB=C`;
+  const badBase64Req = validateQaRequest({
+    screenName: 'Margin Screen',
+    category: 'Margin & Risk',
+    environment: 'Staging',
+    targetRoute: '/margin/monitor',
+    specification: 'Displays maintenance margin ratio and liquidation warning banner.',
+    suites: ['precision'],
+    screenshotBase64: corruptedBase64,
+    screenshotMimeType: 'image/png',
+    screenshotRedactionConfirmed: true,
+  });
+  assert.equal(badBase64Req.success, false);
+  if (!badBase64Req.success) {
+    assert.ok(badBase64Req.fieldErrors.screenshotBase64);
+  }
+
+  const secretRedacted = redactSensitiveText(
+    'aws=AKIAIOSFODNN7EXAMPLE pat=github_pat_11ABCDEF0123456789 stripe=sk_live_51AbCdEfGhIjKlMn api_key=my_real_secret_123 password: "hunter2password" password: required secret=true'
+  );
+  assert.ok(!secretRedacted.redactedText.includes('AKIAIOSFODNN7EXAMPLE'));
+  assert.ok(!secretRedacted.redactedText.includes('github_pat_11ABCDEF0123456789'));
+  assert.ok(!secretRedacted.redactedText.includes('sk_live_51AbCdEfGhIjKlMn'));
+  assert.ok(!secretRedacted.redactedText.includes('my_real_secret_123'));
+  assert.ok(!secretRedacted.redactedText.includes('hunter2password'));
+  assert.ok(secretRedacted.redactedText.includes('password: required'));
+  assert.ok(secretRedacted.redactedText.includes('secret=true'));
+
+  const staleCountReport = {
+    ...SAMPLE_REPORTS[0],
+    passCount: 99,
+    warningCount: 0,
+    failCount: 0,
+    assertions: SAMPLE_REPORTS[0].assertions.slice(0, 2).map((a, idx) => ({
+      ...a,
+      status: idx === 0 ? ('passed' as const) : ('failed' as const),
+    })),
+  };
+  const metrics = computeDashboardMetrics([staleCountReport], SAMPLE_COVERAGE_MODULES);
+  assert.equal(metrics.totalAssertions, 2);
+  assert.equal(metrics.passedAssertions, 1);
+  assert.equal(metrics.failedAssertions, 1);
+  assert.equal(metrics.overallPassRate, 50);
+});
+
 
 

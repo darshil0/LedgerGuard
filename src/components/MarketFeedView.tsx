@@ -331,7 +331,9 @@ export function MarketFeedView({
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
                   {snapshot.quotes.map((quote) => {
-                    const hasChange = typeof quote.change24hPct === 'number';
+                    const hasChange =
+                      typeof quote.change24hPct === 'number' &&
+                      Number.isFinite(quote.change24hPct);
                     const isUp = (quote.change24hPct ?? 0) >= 0;
                     const safeSource = isSafeHttpUrl(quote.sourceUrl);
                     return (

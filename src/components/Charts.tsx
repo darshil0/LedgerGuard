@@ -198,7 +198,10 @@ export function CoverageModuleChart({ modules }: { modules: CoverageModule[] }) 
             {modules.map((mod, idx) => {
               const y = 10 + idx * rowGap;
               const fileName = mod.modulePath.split('/').pop() ?? mod.modulePath;
-              const width = Math.max(4, (mod.branchCoverage / 100) * barAreaWidth);
+              const ratio = Number.isFinite(mod.branchCoverage)
+                ? Math.max(0, Math.min(1, mod.branchCoverage / 100))
+                : 0;
+              const width = Math.max(4, ratio * barAreaWidth);
               const meetsTarget = mod.branchCoverage >= 85;
 
               return (

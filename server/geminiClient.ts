@@ -1,5 +1,6 @@
 import { ApiError, GoogleGenAI } from '@google/genai';
 import type { GenerateContentResponse } from '@google/genai';
+import { sanitizeErrorForLog } from './logging.ts';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const GEMINI_REQUEST_TIMEOUT_MS = 45_000;
@@ -58,7 +59,7 @@ export function getAiClient(): GoogleGenAI {
   }
 
   return new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
+    apiKey: process.env.GEMINI_API_KEY?.trim(),
     httpOptions: {
       timeout: GEMINI_REQUEST_TIMEOUT_MS,
       headers: {
@@ -103,7 +104,7 @@ export async function validateGeminiModelAtStartup(): Promise<void> {
     }
     console.warn(
       '[Gemini Startup Check] Could not verify configured model availability:',
-      msg.replace(/[\r\n\t]+/g, ' ').slice(0, 200)
+      sanitizeErrorForLog(msg).slice(0, 200)
     );
   }
 }

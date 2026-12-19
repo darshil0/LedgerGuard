@@ -556,4 +556,121 @@ test('O1/O4: withGeminiRetry uses 2s/5s 429 backoff within 55s deadline, and mar
   }
 });
 
+test('marketData guards non-finite timestamps/rates, ignores empty Treasury strings, preserves staleAgeSeconds, and geminiQa coerces non-string fields safely', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+
+  try {
+    resetMarketSnapshotCache();
+    let fakeNow = 1_700_200_000_000;
+    Date.now = () => fakeNow;
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('coinbase.com')) {
+        return new Response(
+          JSON.stringify({ data: { amount: '98000.00', base: 'BTC', currency: 'USD' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('coingecko.com')) {
+        return new Response(
+          JSON.stringify({
+            bitcoin: { usd: 98050, usd_24h_change: Number.NaN, last_updated_at: 1e20 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('frankfurter.dev')) {
+        return new Response(
+          JSON.stringify({
+            date: '2026-12-15',
+            rates: { EUR: 'Infinity', GBP: 0.8 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('treasury.gov')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { record_date: '2026-11-30', security_desc: 'Treasury Bills', avg_interest_rate_amt: '   ' },
+              { record_date: '2026-11-30', security_desc: 'Treasury Notes', avg_interest_rate_amt: '-1.500' },
+              { record_date: '2026-11-30', security_desc: 'Treasury Bonds', avg_interest_rate_amt: '4.125' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const first = await fetchLiveMarketSnapshot(true);
+    // CoinGecko huge timestamp falls back to valid ISO timestamp instead of throwing RangeError
+    const cgBtc = first.quotes.find((q) => q.id === 'cg-bitcoin');
+    assert.ok(cgBtc);
+    assert.ok(!Number.isNaN(Date.parse(cgBtc.asOf)));
+    assert.equal(cgBtc.change24hPct, null);
+    // Non-finite EUR dropped, finite GBP kept
+    assert.equal(first.quotes.some((q) => q.id === 'ecb-eur-usd'), false);
+    assert.ok(first.quotes.some((q) => q.id === 'ecb-gbp-usd'));
+    // Empty and negative Treasury rates ignored, positive kept
+    assert.equal(first.quotes.some((q) => q.id === 'ust-treasury-bills'), false);
+    assert.equal(first.quotes.some((q) => q.id === 'ust-treasury-notes'), false);
+    assert.equal(first.quotes.find((q) => q.id === 'ust-treasury-bonds')?.price, 4.125);
+
+    // Partial stale snapshot preserves oldestUsedFetchedAtMs so cached hit does not reset staleAgeSeconds to 0
+    fakeNow += 32_000;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('coinbase.com')) {
+        return new Response(
+          JSON.stringify({ data: { amount: '98100.00', base: 'BTC', currency: 'USD' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      throw new Error('Upstream unavailable');
+    }) as typeof fetch;
+
+    const partial = await fetchLiveMarketSnapshot(true);
+    assert.equal(partial.stale, true);
+    assert.ok(typeof partial.staleAgeSeconds === 'number' && partial.staleAgeSeconds >= 32);
+
+    fakeNow += 5_000;
+    const cachedPartial = await fetchLiveMarketSnapshot(false);
+    assert.equal(cachedPartial.stale, true);
+    assert.ok(typeof cachedPartial.staleAgeSeconds === 'number' && cachedPartial.staleAgeSeconds >= 37);
+  } finally {
+    Date.now = originalNow;
+    resetMarketSnapshotCache();
+    globalThis.fetch = originalFetch;
+  }
+
+  // Non-string object fields in Gemini assertions must not stringify to "[object Object]"
+  const normalized = normalizeGeminiAssertions(
+    {
+      assertions: [
+        {
+          ruleCode: 'OBJ-TEST-1',
+          title: { nested: 'oops' },
+          suite: 'precision',
+          status: 'passed',
+          severity: 'low',
+          expected: ['bad'],
+          actual: { value: 123 },
+          remediation: 999,
+        },
+      ],
+    } as unknown as Parameters<typeof normalizeGeminiAssertions>[0],
+    ['precision']
+  );
+  assert.equal(normalized.length, 1);
+  assert.equal(normalized[0].title, 'Financial screen verification');
+  assert.equal(normalized[0].expected, 'Expected invariant satisfied.');
+  assert.equal(normalized[0].actual, 'Observed behavior from specification.');
+  assert.equal(normalized[0].remediation, 'Review and add unit test coverage.');
+  assert.ok(!JSON.stringify(normalized).includes('[object Object]'));
+});
+
+
 

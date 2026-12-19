@@ -57,4 +57,11 @@ test('buildExportFilename creates clean kebab-case filenames and preserves non-L
     buildExportFilename('   ', 'json'),
     'qa-report-qa-report.json'
   );
+  const longAscii = `${'a'.repeat(63)} bbbbbbbbbbb`;
+  const asciiFile = buildExportFilename(longAscii, 'csv');
+  assert.equal(asciiFile, `${'a'.repeat(63)}-qa-report.csv`);
+
+  const longUnicode = `${'東'.repeat(63)} 取引画面`;
+  const unicodeFile = buildExportFilename(longUnicode, 'json');
+  assert.equal(unicodeFile, `${'東'.repeat(63)}-qa-report.json`);
 });

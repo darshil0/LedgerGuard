@@ -31,6 +31,7 @@ export class SlidingWindowRateLimiter {
     const active = entry.timestamps.filter((ts) => ts > cutoff);
 
     if (active.length >= this.maxRequests) {
+      this.buckets.delete(key);
       this.buckets.set(key, { timestamps: active });
       const oldest = active[0] ?? now;
       const retryAfterMs = Math.max(1000, oldest + this.windowMs - now);
@@ -42,6 +43,7 @@ export class SlidingWindowRateLimiter {
     }
 
     active.push(now);
+    this.buckets.delete(key);
     this.buckets.set(key, { timestamps: active });
 
     // Periodically prune stale buckets and enforce a hard cap to prevent unbounded memory growth
@@ -127,7 +129,11 @@ export class LoginBackoffTracker {
 
   check(ip: string, now = Date.now()): { allowed: boolean; retryAfterSeconds: number } {
     const ipState = this.perIp.get(ip);
-    const ipRemaining = ipState ? ipState.blockedUntil - now : 0;
+    if (ipState && now - ipState.lastFailureAt > this.resetWindowMs && ipState.blockedUntil <= now) {
+      this.perIp.delete(ip);
+    }
+    const activeIpState = this.perIp.get(ip);
+    const ipRemaining = activeIpState ? activeIpState.blockedUntil - now : 0;
     const globalRemaining = this.globalState.blockedUntil - now;
     const maxRemaining = Math.max(ipRemaining, globalRemaining);
 

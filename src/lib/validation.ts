@@ -50,7 +50,7 @@ export function isValidTargetRoute(route: string): boolean {
   }
 
   if (trimmed.startsWith('/')) {
-    return !trimmed.startsWith('//');
+    return !trimmed.startsWith('//') && !trimmed.includes('\\');
   }
 
   try {
@@ -288,7 +288,10 @@ export const qaAnalysisRequestSchema = z
     screenshotBase64: z
       .string()
       .max(MAX_SCREENSHOT_BASE64_LENGTH, 'Screenshot exceeds the 4 MB upload limit.')
-      .regex(/^[A-Za-z0-9+/=]+$/, 'Screenshot payload must be valid base64.')
+      .regex(
+        /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/,
+        'Screenshot payload must be valid base64.'
+      )
       .optional(),
     screenshotMimeType: z.enum(ALLOWED_SCREENSHOT_MIMES).optional(),
     screenshotRedactionConfirmed: z.boolean().optional(),

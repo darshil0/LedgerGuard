@@ -1,4 +1,5 @@
 import type { GroundingSource, MarketQuote } from './types.ts';
+import { sanitizeText } from './validation.ts';
 
 export function roundHalfEven(value: number, decimals: number): number {
   if (!Number.isFinite(value)) return value;
@@ -57,7 +58,7 @@ export function sanitizeGroundingSources(
 
   for (const chunk of rawChunks) {
     const uri = chunk?.web?.uri?.trim();
-    const title = chunk?.web?.title?.trim();
+    const title = typeof chunk?.web?.title === 'string' ? sanitizeText(chunk.web.title) : '';
     if (!uri || !isSafeHttpUrl(uri) || seen.has(uri)) {
       continue;
     }

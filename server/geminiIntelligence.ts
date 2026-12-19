@@ -188,6 +188,7 @@ export async function generateGeminiIntelligence(
 
   const parsed = tryParseJsonBrief(rawText);
   if (parsed && (typeof parsed.headline === 'string' || typeof parsed.marketSummary === 'string')) {
+    const asText = (value: unknown): string => (typeof value === 'string' ? value : '');
     const watchlist = Array.isArray(parsed.qaWatchlist)
       ? parsed.qaWatchlist
           .filter((item): item is NonNullable<typeof item> => Boolean(item) && typeof item === 'object')
@@ -196,14 +197,14 @@ export async function generateGeminiIntelligence(
             const rawDomain = typeof item.domain === 'string' ? item.domain.trim() : '';
             const rawSeverity = typeof item.severity === 'string' ? item.severity.trim().toLowerCase() : '';
             return {
-              title: (sanitizeText(String(item.title || '')) || 'Live market precision check').slice(0, 120),
+              title: (sanitizeText(asText(item.title)) || 'Live market precision check').slice(0, 120),
               domain: VALID_DOMAINS.has(rawDomain as ScreenCategory)
                 ? (rawDomain as ScreenCategory)
                 : 'Order Execution',
               severity: VALID_SEVERITIES.has(rawSeverity as SeverityLevel)
                 ? (rawSeverity as SeverityLevel)
                 : 'medium',
-              detail: (sanitizeText(String(item.detail || '')) || 'Verify screen precision against live quote feed.').slice(0, 320),
+              detail: (sanitizeText(asText(item.detail)) || 'Verify screen precision against live quote feed.').slice(0, 320),
             };
           })
       : [];
@@ -212,8 +213,8 @@ export async function generateGeminiIntelligence(
       generatedAt: new Date().toISOString(),
       focus,
       modelUsed: modelName,
-      headline: (sanitizeText(String(parsed.headline || '')) || 'Live Financial Market & QA Risk Brief').slice(0, 140),
-      marketSummary: (sanitizeText(String(parsed.marketSummary || '')) || sanitizeText(rawText)).slice(0, 900),
+      headline: (sanitizeText(asText(parsed.headline)) || 'Live Financial Market & QA Risk Brief').slice(0, 140),
+      marketSummary: (sanitizeText(asText(parsed.marketSummary)) || sanitizeText(rawText)).slice(0, 900),
       qaWatchlist: watchlist,
       groundingSources,
       searchQueries,

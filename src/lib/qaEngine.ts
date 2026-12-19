@@ -373,13 +373,15 @@ export function computeDashboardMetrics(
 
   for (const report of reports) {
     totalAssertions += report.assertions.length;
-    passedAssertions += report.passCount;
-    warningAssertions += report.warningCount;
-    failedAssertions += report.failCount;
     totalDuration += report.durationMs;
 
     for (const assertion of report.assertions) {
-      if (assertion.status === 'failed') {
+      if (assertion.status === 'passed') {
+        passedAssertions += 1;
+      } else if (assertion.status === 'warning') {
+        warningAssertions += 1;
+      } else if (assertion.status === 'failed') {
+        failedAssertions += 1;
         if (assertion.severity === 'critical') {
           criticalFailures += 1;
         } else if (assertion.severity === 'high') {

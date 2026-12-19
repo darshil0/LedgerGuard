@@ -19,13 +19,16 @@ export function buildExportFilename(screenName: string, ext: 'json' | 'csv'): st
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/g, '');
 
   const unicodeSlug = screenName
     .trim()
     .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 64);
+    .slice(0, 64)
+    .replace(/-+$/g, '');
 
   const base = asciiSlug || unicodeSlug || 'qa-report';
   return `${base}-qa-report.${ext}`;

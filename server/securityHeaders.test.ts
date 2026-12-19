@@ -10,10 +10,12 @@ import {
   sanitizeErrorForLog,
   shouldRefuseViteMiddleware,
 } from '../server.ts';
+import { createHmac } from 'node:crypto';
 import {
   AuthConfigError,
   buildAuthConfigFromPassword,
   createSessionToken,
+  generateSetupToken,
   inspectSessionToken,
   readAuthConfig,
   readAuthConfigAsync,
@@ -493,4 +495,123 @@ test('S4/S5: session tokens use 2h TTL with sliding refresh and LoginBackoffTrac
   tracker.recordSuccess('10.0.0.1');
   assert.equal(tracker.check('10.0.0.1', t0 + 50).allowed, true);
 });
+
+test('hardened auth, logging, LRU rate limiter, backoff pruning, and spoofed X-Forwarded-Proto cookie gating', async () => {
+  const prevSetupToken = process.env.LEDGERGUARD_SETUP_TOKEN;
+  const prevPass = process.env.LEDGERGUARD_ACCESS_PASSWORD;
+  const prevSecret = process.env.LEDGERGUARD_SESSION_SECRET;
+  const prevTrustProxy = process.env.TRUST_PROXY_HOPS;
+
+  try {
+    // 1. Weak or placeholder LEDGERGUARD_SETUP_TOKEN fails closed
+    process.env.LEDGERGUARD_SETUP_TOKEN = 'too-short';
+    assert.throws(() => generateSetupToken(), AuthConfigError);
+    process.env.LEDGERGUARD_SETUP_TOKEN = 'replace-with-a-random-setup-token-at-least-16-chars';
+    assert.throws(() => generateSetupToken(), AuthConfigError);
+    process.env.LEDGERGUARD_SETUP_TOKEN = 'valid-custom-setup-token-12345';
+    assert.equal(generateSetupToken(), 'valid-custom-setup-token-12345');
+
+    // 2. readAuthConfig preserves exact password whitespace (no silent trimming)
+    const paddedPassword = '  padded-secret-pw-16  ';
+    process.env.LEDGERGUARD_ACCESS_PASSWORD = paddedPassword;
+    process.env.LEDGERGUARD_SESSION_SECRET = 'secret-value-for-whitespace-pw-check-32c';
+    const paddedConfig = readAuthConfig();
+    assert.ok(paddedConfig);
+
+    // 3. inspectSessionToken rejects missing/non-finite iat and iat > exp
+    const secret = 'session-secret-for-iat-checks-at-least-32c';
+    const makeSignedToken = (payload: Record<string, unknown>) => {
+      const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+      const sig = createHmac('sha256', secret).update(b64).digest('base64url');
+      return `${b64}.${sig}`;
+    };
+    const futureExp = Date.now() + 60_000;
+    assert.equal(inspectSessionToken(makeSignedToken({ exp: futureExp, jti: 'j1' }), secret).valid, false);
+    assert.equal(inspectSessionToken(makeSignedToken({ iat: futureExp + 1000, exp: futureExp, jti: 'j2' }), secret).valid, false);
+    assert.equal(inspectSessionToken(makeSignedToken({ iat: 'bad', exp: futureExp, jti: 'j3' }), secret).valid, false);
+
+    // 4. Expanded log redaction
+    const rawLog =
+      'setup_token=st-secret-999 x-goog-api-key=AIzaUrlKey123456789012345 {"password":"abc\\"def\\"ghi","token":"tok\\"123"} Authorization: Negotiate YIIABCdefgh12345 sk_live_1234567890abcdef ghp_1234567890abcdefghij AKIAIOSFODNN7EXAMPLE';
+    const cleanLog = sanitizeErrorForLog(rawLog);
+    for (const leaked of [
+      'st-secret-999',
+      'AIzaUrlKey123456789012345',
+      'abc\\"def\\"ghi',
+      'tok\\"123',
+      'YIIABCdefgh12345',
+      'sk_live_1234567890abcdef',
+      'ghp_1234567890abcdefghij',
+      'AKIAIOSFODNN7EXAMPLE',
+    ]) {
+      assert.ok(!cleanLog.includes(leaked), `Expected secret redacted: ${leaked}`);
+    }
+
+    // 5. SlidingWindowRateLimiter refreshes key recency on hit (LRU eviction)
+    const limiter = new SlidingWindowRateLimiter(10_000, 5);
+    const t0 = 500_000;
+    limiter.check('ip-hot', t0);
+    for (let i = 1; i < 10_000; i += 1) {
+      limiter.check(`ip-${i}`, t0);
+    }
+    // Re-touch ip-hot so it moves to the tail before eviction triggers
+    limiter.check('ip-hot', t0 + 1);
+    limiter.check('ip-new', t0 + 2);
+    const buckets = (limiter as unknown as { buckets: Map<string, unknown> }).buckets;
+    assert.equal(buckets.has('ip-hot'), true);
+    assert.equal(buckets.has('ip-1'), false);
+
+    // 6. LoginBackoffTracker prunes expired per-IP entry during check()
+    const tracker = new LoginBackoffTracker({ ipFreeAttempts: 1, globalFreeAttempts: 100, baseDelayMs: 1000, resetWindowMs: 5000 });
+    tracker.recordFailure('203.0.113.9', t0);
+    const perIp = (tracker as unknown as { perIp: Map<string, unknown> }).perIp;
+    assert.equal(perIp.has('203.0.113.9'), true);
+    assert.equal(tracker.check('203.0.113.9', t0 + 6000).allowed, true);
+    assert.equal(perIp.has('203.0.113.9'), false);
+
+    // 7. Spoofed X-Forwarded-Proto: https with TRUST_PROXY_HOPS=0 does not set Secure cookie in non-production
+    process.env.TRUST_PROXY_HOPS = '0';
+    const app = createApp({ authConfig: paddedConfig });
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address() as AddressInfo;
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+      const trimmedFail = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: paddedPassword.trim() }),
+      });
+      assert.equal(trimmedFail.status, 401);
+
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: {
+          Origin: baseUrl,
+          'Content-Type': 'application/json',
+          'X-Forwarded-Proto': 'https',
+        },
+        body: JSON.stringify({ password: paddedPassword }),
+      });
+      assert.equal(loginRes.status, 200);
+      const setCookie = loginRes.headers.get('set-cookie') ?? '';
+      assert.ok(setCookie.includes('ledgerguard_session='));
+      assert.equal(/;\s*Secure\b/i.test(setCookie), false);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  } finally {
+    if (prevSetupToken === undefined) delete process.env.LEDGERGUARD_SETUP_TOKEN;
+    else process.env.LEDGERGUARD_SETUP_TOKEN = prevSetupToken;
+    if (prevPass === undefined) delete process.env.LEDGERGUARD_ACCESS_PASSWORD;
+    else process.env.LEDGERGUARD_ACCESS_PASSWORD = prevPass;
+    if (prevSecret === undefined) delete process.env.LEDGERGUARD_SESSION_SECRET;
+    else process.env.LEDGERGUARD_SESSION_SECRET = prevSecret;
+    if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY_HOPS;
+    else process.env.TRUST_PROXY_HOPS = prevTrustProxy;
+  }
+});
+
 
