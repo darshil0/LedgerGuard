@@ -49,7 +49,7 @@ See [Environment Variables](#environment-variables) for the full list and [Scrip
 
 ### Overview Dashboard (`OverviewView`)
 - **Market Reference Pulse**: Displays a compact five-instrument pulse bar (`BTC-USD`, `ETH-USD`, `EUR/USD`, `USD/JPY`, and `US Treasury Bills`) alongside feed health, a stale-snapshot age indicator, and manual refresh controls (`SOL-USD` is also fetched from Coinbase and shown with full quote and spread details in **Market Feeds & AI**).
-- **Pass-Rate Trend Chart (`PassRateTrendChart`)**: Replaces static KPI cards with a Recharts `ComposedChart` plotting per-run assertion pass rate (area) and a 3-run rolling average (dashed line) with click-to-inspect points, alongside a summary rail showing latest pass rate delta, remediation queue counts (`open`, `resolved`, `accepted`), and live or sample branch coverage. Built-in sample audits are excluded by default and can be toggled explicitly.
+- **Pass-Rate Trend Chart (`PassRateTrendChart`)**: Replaces static KPI cards with a Recharts `ComposedChart` plotting per-run assertion pass rate (area) and a 3-run rolling average (dashed line) with **Last 7 Days**, **Last 30 Days**, and **All Time** filter buttons (`filterReportsByTimeRange`, updating the trend chart, breakdown charts, severity chart, and ledger together, with a one-click **Show All Time** reset on empty windows). Hover tooltips (`TrendTooltip`) show full UTC timestamps (including year), screen domain and environment, cumulative `Total audits` (`X of Y`), explicit `Passed assertions` (`X / Y`), prior-run pass-rate delta, 3-run rolling average, warnings/failures, open failures, and resolved/accepted risk counts with a dashed crosshair cursor; clicking a point opens its full report. The side rail summarizes latest pass rate (`vs first run` delta), remediation queue counts (`open`, `resolved`, `accepted`), and live or sample branch coverage. Built-in sample audits are excluded by default and can be toggled explicitly.
 - **Outcome & Coverage Charts (`Charts`)**: Compares `Passed` / `Warning` / `Failed` assertion counts for user-generated audits alongside module branch coverage (live Vitest metrics when available, otherwise illustrative baselines).
 - **Interactive Severity Breakdown (`SeverityBreakdownChart`)**: Recharts visualization bucketing non-passing assertions (`failed` and `warning` statuses across raw `critical`, `high`, `medium`, `low` severities) into **Critical** (`failed` with `critical` or `high`), **Warning** (`failed` with `medium`, plus `warning` with `critical`, `high`, or `medium`), and **Info** (`failed` or `warning` with `low`) across **Bar** and **Donut** modes, with custom tooltips, interactive bar/slice/legend filters, and one-click drill-down into matching reports.
 - **Screen Audit Ledger**: Filterable by text query, domain category, and pass/warning/failed status, showing open unresolved assertion counts (`N open`) alongside each report.
@@ -197,12 +197,12 @@ All API responses enforce `Cache-Control: no-store` and `Cross-Origin-Resource-P
     ├── components/
     │   ├── AccessGate.tsx              # First-run password setup and session sign-in gate
     │   ├── Charts.tsx                  # Screen outcomes and branch coverage SVG charts
-    │   ├── components.test.tsx         # Vitest UI rendering tests for AccessGate, Coverage, Runner, Reports, Shell
+    │   ├── components.test.tsx         # Vitest UI rendering tests for AccessGate, Overview, Tooltip, Coverage, Runner, Reports, Shell
     │   ├── CoverageView.tsx            # Live Vitest coverage matrix (with sample fallback) and rule-linked gaps
     │   ├── LandingPage.tsx             # Public overview, capabilities grid, and sample audit preview
     │   ├── MarketFeedView.tsx          # Upstream feed health, quotes table, spreads, Gemini brief
-    │   ├── OverviewView.tsx            # Overview trend chart, pulse bar, charts, and audit ledger
-    │   ├── PassRateTrendChart.tsx      # Recharts pass-rate time-series area & 3-run rolling average chart
+    │   ├── OverviewView.tsx            # Overview time-range filters, trend chart, pulse bar, charts, and audit ledger
+    │   ├── PassRateTrendChart.tsx      # Recharts pass-rate trend area, 3-run rolling avg, detailed tooltip & rail
     │   ├── ReportsView.tsx             # Filters, diffing, remediation tracking, re-run, backups, exports
     │   ├── RunCheckView.tsx            # Validated QA check form, re-run linkage, presets, screenshot safeguard
     │   ├── SeverityBreakdownChart.tsx  # Interactive Recharts Bar/Donut severity breakdown
@@ -215,8 +215,8 @@ All API responses enforce `Cache-Control: no-store` and `Cross-Origin-Resource-P
         ├── marketUtils.ts              # Banker rounding, basis-point spread math, quote formatting, safe URL filtering
         ├── privacy.ts                  # Luhn PAN, SSN, DOB, JWT/token, and account-number redaction
         ├── qaEngine.spec.ts            # Vitest suite covering qaEngine checks, metrics, filtering, severity breakdown
-        ├── qaEngine.test.ts            # Vitest suite for validation, redaction, diffing, trends, remediation
-        ├── qaEngine.ts                 # Static checks, metrics, diffing, pass-rate trends, remediation, filters
+        ├── qaEngine.test.ts            # Vitest suite for validation, redaction, diffing, trends, time-range filter, remediation
+        ├── qaEngine.ts                 # Static checks, metrics, diffing, pass-rate trends, time-range & report filters
         ├── reportExport.test.ts        # Vitest unit tests for JSON/CSV formatting and CSV injection safety
         ├── reportExport.ts             # JSON and UTF-8 BOM CSV serialization with formula & nullish escaping
         ├── reportStorage.spec.ts       # Vitest tests for reportStorage, remediation map, and JSON backup import/export
