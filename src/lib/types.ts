@@ -107,6 +107,16 @@ export interface RedactionSummary {
   piiCount?: number;
 }
 
+export type RemediationStatus = 'open' | 'resolved' | 'accepted_risk';
+
+export interface AssertionRemediation {
+  status: RemediationStatus;
+  note?: string;
+  updatedAt: string;
+}
+
+export type RemediationMap = Record<string, AssertionRemediation>;
+
 export interface QaReport {
   id: string;
   screenName: string;
@@ -124,6 +134,8 @@ export interface QaReport {
   suitesRun: CheckSuiteId[];
   assertions: QaAssertion[];
   source: 'sample' | 'gemini' | 'static' | 'mixed';
+  parentReportId?: string;
+  specificationSnapshot?: string;
   requestId?: string;
   inputHash?: string;
   promptHash?: string;
@@ -141,6 +153,7 @@ export interface QaAnalysisRequest {
   specification: string;
   suites: CheckSuiteId[];
   includeLiveMarketContext?: boolean;
+  parentReportId?: string;
   screenshotBase64?: string;
   screenshotMimeType?: 'image/png' | 'image/jpeg' | 'image/webp';
   screenshotRedactionConfirmed?: boolean;
@@ -159,6 +172,8 @@ export interface CoverageModule {
   domain: ScreenCategory;
   statementCoverage: number;
   branchCoverage: number;
+  functionCoverage?: number;
+  lineCoverage?: number;
   invariantCoverage: number;
   testsPassing: number;
   testsTotal: number;
@@ -166,8 +181,19 @@ export interface CoverageModule {
   statementsTotal?: number;
   branchesCovered?: number;
   branchesTotal?: number;
+  functionsCovered?: number;
+  functionsTotal?: number;
+  linesCovered?: number;
+  linesTotal?: number;
   lastRunAt: string;
   invariants: CoverageInvariant[];
+}
+
+export interface LiveCoveragePayload {
+  source: 'vitest' | 'unavailable';
+  generatedAt: string | null;
+  modules: CoverageModule[];
+  message?: string;
 }
 
 export interface DashboardMetrics {
@@ -236,4 +262,46 @@ export interface CrossReportAssertionHit {
   report: QaReport;
   assertion: QaAssertion;
 }
+
+export type ReportDiffKind = 'regression' | 'fix' | 'added' | 'removed' | 'unchanged';
+
+export interface ReportDiffItem {
+  key: string;
+  ruleCode: string;
+  title: string;
+  kind: ReportDiffKind;
+  baselineAssertion?: QaAssertion;
+  currentAssertion?: QaAssertion;
+}
+
+export interface ReportDiffResult {
+  baselineId: string;
+  currentId: string;
+  baselinePassRate: number;
+  currentPassRate: number;
+  passRateDelta: number;
+  criticalDelta: number;
+  highDelta: number;
+  regressions: ReportDiffItem[];
+  fixes: ReportDiffItem[];
+  added: ReportDiffItem[];
+  removed: ReportDiffItem[];
+  unchanged: ReportDiffItem[];
+}
+
+export interface PassRateTrendPoint {
+  reportId: string;
+  screenName: string;
+  dateIso: string;
+  label: string;
+  passRate: number;
+  rollingAvg: number;
+  totalAssertions: number;
+  passed: number;
+  warning: number;
+  failed: number;
+  openFailures: number;
+  resolvedOrAccepted: number;
+}
+
 

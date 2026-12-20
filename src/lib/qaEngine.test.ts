@@ -4,6 +4,8 @@ import {
   calculateCoverageStats,
   classifyAssertionSeverityTier,
   computeDashboardMetrics,
+  computePassRateTrend,
+  computeReportDiff,
   computeReportStatus,
   computeSeverityBreakdown,
   DEFAULT_REPORT_FILTER_CRITERIA,
@@ -11,7 +13,9 @@ import {
   filterReportsWithAssertions,
   flattenFilteredAssertions,
   hasActiveReportFilters,
+  makeRemediationKey,
   runStaticFinancialChecks,
+  summarizeRemediation,
 } from './qaEngine.ts';
 import { computeSpreadBps, formatQuoteValue, roundHalfEven } from './marketUtils.ts';
 import { passesLuhnCheck, redactSensitiveText } from './privacy.ts';
@@ -628,6 +632,166 @@ test('strict base64 validation, expanded secret redaction, and direct assertion 
   assert.equal(metrics.failedAssertions, 1);
   assert.equal(metrics.overallPassRate, 50);
 });
+
+test('makeRemediationKey and summarizeRemediation classify non-passing assertions accurately', () => {
+  const key = makeRemediationKey('r1', 'a1');
+  assert.equal(key, 'r1::a1');
+
+  const sample = SAMPLE_REPORTS[1]; // rpt-fx-margin-02 has failed + warning assertions
+  const nonPassing = sample.assertions.filter((a) => a.status !== 'passed');
+  assert.ok(nonPassing.length >= 2);
+
+  const map = {
+    [makeRemediationKey(sample.id, nonPassing[0].id)]: {
+      status: 'resolved' as const,
+      note: 'Patched in v2',
+      updatedAt: '2026-04-10T10:00:00.000Z',
+    },
+    [makeRemediationKey(sample.id, nonPassing[1].id)]: {
+      status: 'accepted_risk' as const,
+      note: 'Deferred to Q3',
+      updatedAt: '2026-04-10T10:00:00.000Z',
+    },
+  };
+
+  const summary = summarizeRemediation([sample], map);
+  assert.equal(summary.resolved, 1);
+  assert.equal(summary.acceptedRisk, 1);
+  assert.equal(summary.open, nonPassing.length - 2);
+});
+
+test('computeReportDiff detects regressions, fixes, additions, removals, unchanged, and duplicate ruleCodes', () => {
+  const baseAssertion: QaAssertion = {
+    id: 'a-base',
+    ruleCode: 'FIN-PREC-001',
+    title: 'Primary check',
+    suite: 'precision',
+    status: 'passed',
+    severity: 'critical',
+    expected: 'Exact math',
+    actual: 'Verified',
+    remediation: 'None',
+  };
+
+  const baseline = {
+    ...SAMPLE_REPORTS[0],
+    id: 'base-1',
+    assertions: [
+      { ...baseAssertion, id: 'b1', ruleCode: 'FIN-PREC-001', title: 'Alpha', status: 'passed' as const },
+      { ...baseAssertion, id: 'b2', ruleCode: 'FIN-GRD-002', title: 'Beta', status: 'failed' as const, severity: 'high' as const },
+      { ...baseAssertion, id: 'b3', ruleCode: 'FIN-CMP-003', title: 'Gamma', status: 'warning' as const },
+      { ...baseAssertion, id: 'b4', ruleCode: 'FIN-EDGE-005', title: 'Removed', status: 'passed' as const },
+      // Duplicate ruleCode matched by title
+      { ...baseAssertion, id: 'b5', ruleCode: 'FIN-DUP-1', title: 'First Check', status: 'passed' as const },
+      { ...baseAssertion, id: 'b6', ruleCode: 'FIN-DUP-1', title: 'Second Check', status: 'failed' as const },
+    ],
+  };
+
+  const current = {
+    ...SAMPLE_REPORTS[0],
+    id: 'curr-1',
+    assertions: [
+      { ...baseAssertion, id: 'c1', ruleCode: 'FIN-PREC-001', title: 'Alpha', status: 'failed' as const, severity: 'critical' as const },
+      { ...baseAssertion, id: 'c2', ruleCode: 'FIN-GRD-002', title: 'Beta', status: 'passed' as const, severity: 'high' as const },
+      { ...baseAssertion, id: 'c3', ruleCode: 'FIN-CMP-003', title: 'Gamma', status: 'warning' as const },
+      { ...baseAssertion, id: 'c4', ruleCode: 'FIN-A11Y-004', title: 'Added', status: 'passed' as const },
+      { ...baseAssertion, id: 'c5', ruleCode: 'FIN-DUP-1', title: 'First Check', status: 'passed' as const },
+      { ...baseAssertion, id: 'c6', ruleCode: 'FIN-DUP-1', title: 'Second Check', status: 'passed' as const },
+    ],
+  };
+
+  const diff = computeReportDiff(baseline, current);
+  assert.equal(diff.baselineId, 'base-1');
+  assert.equal(diff.currentId, 'curr-1');
+  assert.equal(diff.regressions.length, 1);
+  assert.equal(diff.regressions[0].ruleCode, 'FIN-PREC-001');
+  assert.equal(diff.fixes.length, 2);
+  assert.equal(diff.added.length, 1);
+  assert.equal(diff.added[0].ruleCode, 'FIN-A11Y-004');
+  assert.equal(diff.removed.length, 1);
+  assert.equal(diff.removed[0].ruleCode, 'FIN-EDGE-005');
+  assert.equal(diff.unchanged.length, 2);
+  assert.equal(diff.criticalDelta, 0);
+  assert.equal(diff.highDelta, -1);
+  assert.equal(diff.passRateDelta, 16.7);
+
+  // Empty assertions report yields 0 pass rate without NaN
+  const emptyDiff = computeReportDiff({ ...baseline, assertions: [] }, { ...current, assertions: [] });
+  assert.equal(emptyDiff.baselinePassRate, 0);
+  assert.equal(emptyDiff.currentPassRate, 0);
+  assert.equal(emptyDiff.passRateDelta, 0);
+});
+
+test('computePassRateTrend sorts chronologically, computes 3-run rolling average, and tracks openFailures', () => {
+  const baseAssertion: QaAssertion = {
+    id: 'a-1',
+    ruleCode: 'R-1',
+    title: 'Rule',
+    suite: 'precision',
+    status: 'passed',
+    severity: 'critical',
+    expected: 'E',
+    actual: 'A',
+    remediation: 'N',
+  };
+
+  const r1 = {
+    ...SAMPLE_REPORTS[0],
+    id: 't1',
+    executedAt: '2026-04-01T10:00:00.000Z',
+    assertions: [
+      { ...baseAssertion, id: 't1-a1', status: 'passed' as const },
+      { ...baseAssertion, id: 't1-a2', status: 'failed' as const },
+    ],
+  };
+  const r2 = {
+    ...SAMPLE_REPORTS[0],
+    id: 't2',
+    executedAt: '2026-04-02T10:00:00.000Z',
+    assertions: [
+      { ...baseAssertion, id: 't2-a1', status: 'passed' as const },
+      { ...baseAssertion, id: 't2-a2', status: 'warning' as const },
+    ],
+  };
+  const r3 = {
+    ...SAMPLE_REPORTS[0],
+    id: 't3',
+    executedAt: '2026-04-03T10:00:00.000Z',
+    assertions: [
+      { ...baseAssertion, id: 't3-a1', status: 'passed' as const },
+      { ...baseAssertion, id: 't3-a2', status: 'passed' as const },
+    ],
+  };
+  const r4 = {
+    ...SAMPLE_REPORTS[0],
+    id: 't4',
+    executedAt: 'not-a-date',
+    assertions: [],
+  };
+
+  const trend = computePassRateTrend([r3, r1, r2, r4], {
+    [makeRemediationKey('t1', 't1-a2')]: {
+      status: 'resolved',
+      updatedAt: '2026-04-04T00:00:00.000Z',
+    },
+  });
+
+  assert.equal(trend.length, 4);
+  const byId = new Map(trend.map((p) => [p.reportId, p]));
+  assert.equal(byId.get('t1')?.passRate, 50);
+  assert.equal(byId.get('t1')?.openFailures, 0);
+  assert.equal(byId.get('t1')?.resolvedOrAccepted, 1);
+  assert.equal(byId.get('t2')?.warning, 1);
+  assert.equal(byId.get('t3')?.passRate, 100);
+  assert.equal(byId.get('t4')?.passRate, 0);
+  assert.ok(byId.get('t4')?.label.startsWith('#'));
+
+  // Without remediation, r1 has 1 open failure
+  const unremediated = computePassRateTrend([r1, r2, r3]);
+  assert.equal(unremediated[0].openFailures, 1);
+  assert.equal(unremediated[2].rollingAvg, 66.7);
+});
+
 
 
 

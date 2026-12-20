@@ -2,10 +2,11 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { AccessGate } from './AccessGate.tsx';
+import { CoverageView } from './CoverageView.tsx';
 import { ReportsView } from './ReportsView.tsx';
 import { RunCheckView } from './RunCheckView.tsx';
 import { WorkspaceShell } from './WorkspaceShell.tsx';
-import { SAMPLE_REPORTS } from '../lib/sampleData.ts';
+import { SAMPLE_COVERAGE_MODULES, SAMPLE_REPORTS } from '../lib/sampleData.ts';
 import type { LiveMarketSnapshot } from '../lib/types.ts';
 
 const MOCK_SNAPSHOT: LiveMarketSnapshot = {
@@ -63,12 +64,22 @@ describe('UI component rendering (T5)', () => {
   });
 
   it('renders ReportsView with sample audit reports, export controls, and rule details', () => {
-    const selectedReport = SAMPLE_REPORTS[0];
+    const selectedReport = SAMPLE_REPORTS[1]; // includes failed + warning assertions
     const html = renderToStaticMarkup(
       createElement(ReportsView, {
         reports: SAMPLE_REPORTS,
         selectedReportId: selectedReport.id,
         ruleSearchTrigger: null,
+        remediationMap: {
+          [`${selectedReport.id}::${selectedReport.assertions[0].id}`]: {
+            status: 'resolved',
+            note: 'Fixed in PR #42',
+            updatedAt: '2026-04-05T12:00:00.000Z',
+          },
+        },
+        onSetRemediation: () => {},
+        onRerunReport: () => {},
+        onImportBackup: () => {},
         onSelectReport: () => {},
         onDeleteCustomReport: () => {},
         onStartNewCheck: () => {},
@@ -79,6 +90,39 @@ describe('UI component rendering (T5)', () => {
     expect(html).toContain(selectedReport.assertions[0].ruleCode);
     expect(html).toContain('Export CSV');
     expect(html).toContain('Export JSON');
+    expect(html).toContain('Export Backup');
+    expect(html).toContain('Import Backup');
+    expect(html).toContain('Re-run Audit');
+    expect(html).toContain('Compare vs baseline');
+    expect(html).toContain('Accepted Risk');
+  });
+
+  it('renders CoverageView for both live Vitest data and illustrative fallback states', () => {
+    const liveHtml = renderToStaticMarkup(
+      createElement(CoverageView, {
+        modules: SAMPLE_COVERAGE_MODULES,
+        source: 'vitest',
+        generatedAt: '2026-04-05T12:00:00.000Z',
+        onRefresh: () => {},
+        onFindRuleInReports: () => {},
+      })
+    );
+    expect(liveHtml).toContain('Live Vitest Coverage');
+    expect(liveHtml).toContain('coverage/coverage-summary.json');
+    expect(liveHtml).toContain('Refresh Coverage');
+    expect(liveHtml).toContain('Functions Covered');
+
+    const sampleHtml = renderToStaticMarkup(
+      createElement(CoverageView, {
+        modules: SAMPLE_COVERAGE_MODULES,
+        source: 'sample',
+        statusMessage: 'Run npm run test:coverage to generate live metrics.',
+        onRefresh: () => {},
+        onFindRuleInReports: () => {},
+      })
+    );
+    expect(sampleHtml).toContain('Illustrative Reference Data');
+    expect(sampleHtml).toContain('Run npm run test:coverage to generate live metrics.');
   });
 
   it('renders WorkspaceShell with Clear local reports on sign out toggle', () => {

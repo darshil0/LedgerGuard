@@ -1,15 +1,19 @@
 import { isSafeHttpUrl } from './marketUtils.ts';
-import type { QaAssertion, QaReport } from './types.ts';
+import type { AssertionRemediation, QaAssertion, QaReport, RemediationMap } from './types.ts';
 import { CHECK_SUITES, isValidTargetRoute, SCREEN_CATEGORIES } from './validation.ts';
 
 export const REPORT_SCHEMA_VERSION = 2;
+export const BACKUP_SCHEMA_VERSION = 1;
 export const CUSTOM_REPORTS_STORAGE_KEY = 'ledgerguard_custom_reports_v2';
 export const LEGACY_CUSTOM_REPORTS_STORAGE_KEY = 'ledgerguard_custom_reports_v1';
 export const QUARANTINED_REPORTS_STORAGE_KEY = 'ledgerguard_quarantined_reports_v2';
+export const REMEDIATION_STORAGE_KEY = 'ledgerguard_remediation_v1';
 export const CLEAR_ON_SIGNOUT_STORAGE_KEY = 'ledgerguard_clear_reports_on_signout_v1';
 export const MAX_STORED_REPORTS = 100;
 export const MAX_STORED_REPORTS_CHARS = 2_000_000;
 export const MAX_QUARANTINE_CHARS = 250_000;
+export const MAX_BACKUP_BYTES = 2_500_000;
+export const MAX_REMEDIATION_ENTRIES = 2_000;
 
 export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -85,7 +89,11 @@ export function isValidStoredReport(item: unknown): item is QaReport {
       r.source === 'gemini' ||
       r.source === 'static' ||
       r.source === 'mixed') &&
-    Array.isArray(r.assertions);
+    Array.isArray(r.assertions) &&
+    (r.parentReportId === undefined ||
+      (typeof r.parentReportId === 'string' && r.parentReportId.length <= 120)) &&
+    (r.specificationSnapshot === undefined ||
+      (typeof r.specificationSnapshot === 'string' && r.specificationSnapshot.length <= 12_000));
 
   if (!hasValidHeader) return false;
 
@@ -267,9 +275,175 @@ export function clearStoredCustomReports(
     storage.removeItem(CUSTOM_REPORTS_STORAGE_KEY);
     storage.removeItem(LEGACY_CUSTOM_REPORTS_STORAGE_KEY);
     storage.removeItem(QUARANTINED_REPORTS_STORAGE_KEY);
+    storage.removeItem(REMEDIATION_STORAGE_KEY);
   } catch {
     // Ignore storage removal failures
   }
+}
+
+export function isValidRemediationEntry(value: unknown): value is AssertionRemediation {
+  if (!value || typeof value !== 'object') return false;
+  const entry = value as Record<string, unknown>;
+  const validStatus =
+    entry.status === 'open' ||
+    entry.status === 'resolved' ||
+    entry.status === 'accepted_risk';
+  const validNote =
+    entry.note === undefined ||
+    (typeof entry.note === 'string' && entry.note.length <= 500);
+  const validUpdatedAt =
+    typeof entry.updatedAt === 'string' && !Number.isNaN(Date.parse(entry.updatedAt));
+  return validStatus && validNote && validUpdatedAt;
+}
+
+export function readRemediationMap(
+  storage: StorageLike | null = getDefaultStorage()
+): RemediationMap {
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(REMEDIATION_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: RemediationMap = {};
+    let count = 0;
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (count >= MAX_REMEDIATION_ENTRIES) break;
+      if (key.length > 0 && key.length <= 240 && isValidRemediationEntry(val)) {
+        out[key] = val;
+        count += 1;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function writeRemediationMap(
+  map: RemediationMap,
+  storage: StorageLike | null = getDefaultStorage()
+): void {
+  if (!storage) return;
+  try {
+    const entries = Object.entries(map).slice(0, MAX_REMEDIATION_ENTRIES);
+    storage.setItem(REMEDIATION_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Best-effort persistence only
+  }
+}
+
+export function formatReportsBackupJson(
+  customReports: QaReport[],
+  remediationMap: RemediationMap
+): string {
+  return JSON.stringify(
+    {
+      format: 'ledgerguard-backup',
+      version: BACKUP_SCHEMA_VERSION,
+      exportedAt: new Date().toISOString(),
+      reports: customReports.slice(0, MAX_STORED_REPORTS),
+      remediationMap,
+    },
+    null,
+    2
+  );
+}
+
+export type BackupImportResult =
+  | {
+      ok: true;
+      reports: QaReport[];
+      remediationMap: RemediationMap;
+      skippedReports: number;
+      skippedRemediation: number;
+    }
+  | { ok: false; error: string };
+
+export function parseReportsBackupJson(rawText: string): BackupImportResult {
+  if (rawText.length > MAX_BACKUP_BYTES) {
+    return { ok: false, error: 'Backup file exceeds the 2.5 MB import limit.' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: 'Selected file is not valid JSON.' };
+  }
+
+  let rawReports: unknown[] | null = null;
+  let rawRemediation: Record<string, unknown> | null = null;
+
+  if (Array.isArray(parsed)) {
+    rawReports = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const container = parsed as Record<string, unknown>;
+    if (Array.isArray(container.reports)) {
+      rawReports = container.reports;
+    } else if (isValidStoredReport(container)) {
+      // Allow importing a single exported QA report JSON directly
+      rawReports = [container];
+    }
+    if (
+      container.remediationMap &&
+      typeof container.remediationMap === 'object' &&
+      !Array.isArray(container.remediationMap)
+    ) {
+      rawRemediation = container.remediationMap as Record<string, unknown>;
+    }
+  }
+
+  if (!rawReports) {
+    return {
+      ok: false,
+      error: 'Unrecognized JSON format. Select a LedgerGuard backup or single QA report export.',
+    };
+  }
+
+  const validReports: QaReport[] = [];
+  let skippedReports = 0;
+  for (const item of rawReports.slice(0, MAX_STORED_REPORTS)) {
+    if (isValidStoredReport(item)) {
+      validReports.push(sanitizeStoredReport(item));
+    } else {
+      skippedReports += 1;
+    }
+  }
+  if (rawReports.length > MAX_STORED_REPORTS) {
+    skippedReports += rawReports.length - MAX_STORED_REPORTS;
+  }
+
+  const remediationMap: RemediationMap = {};
+  let skippedRemediation = 0;
+  if (rawRemediation) {
+    for (const [key, val] of Object.entries(rawRemediation)) {
+      if (
+        Object.keys(remediationMap).length < MAX_REMEDIATION_ENTRIES &&
+        key.length > 0 &&
+        key.length <= 240 &&
+        isValidRemediationEntry(val)
+      ) {
+        remediationMap[key] = val;
+      } else {
+        skippedRemediation += 1;
+      }
+    }
+  }
+
+  if (validReports.length === 0 && Object.keys(remediationMap).length === 0) {
+    return {
+      ok: false,
+      error: 'Backup contains no valid QA reports or remediation entries to import.',
+    };
+  }
+
+  return {
+    ok: true,
+    reports: validReports,
+    remediationMap,
+    skippedReports,
+    skippedRemediation,
+  };
 }
 
 export function readClearOnSignOutPreference(

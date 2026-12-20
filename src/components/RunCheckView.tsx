@@ -54,6 +54,7 @@ export function RunCheckView({
     'guardrails',
     'compliance',
   ]);
+  const [parentReportId, setParentReportId] = useState<string | undefined>(undefined);
   const [includeLiveMarketContext, setIncludeLiveMarketContext] = useState(true);
   const [screenshotPreviewUrl, setScreenshotPreviewUrl] = useState<string | null>(null);
   const [screenshotBase64, setScreenshotBase64] = useState<string | undefined>(undefined);
@@ -82,8 +83,12 @@ export function RunCheckView({
     setScreenName(prefillDraft.screenName);
     setCategory(prefillDraft.category);
     setTargetRoute(prefillDraft.targetRoute);
+    if (prefillDraft.environment) {
+      setEnvironment(prefillDraft.environment);
+    }
     setSuites(prefillDraft.suites);
     setSpecification(prefillDraft.specification);
+    setParentReportId(prefillDraft.parentReportId);
     setIncludeLiveMarketContext(true);
     setFieldErrors({});
     setSubmitError(null);
@@ -222,6 +227,7 @@ export function RunCheckView({
       specification,
       suites,
       includeLiveMarketContext,
+      parentReportId,
       screenshotBase64,
       screenshotMimeType,
       screenshotRedactionConfirmed: screenshotBase64 ? screenshotRedactionConfirmed : undefined,
@@ -340,6 +346,7 @@ export function RunCheckView({
                 setScreenName('');
                 setTargetRoute('');
                 setSpecification('');
+                setParentReportId(undefined);
                 clearScreenshot();
                 setFieldErrors({});
                 setSubmitError(null);
@@ -349,6 +356,24 @@ export function RunCheckView({
               Clear Form
             </button>
           </div>
+
+          {parentReportId && (
+            <div
+              role="status"
+              className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs text-blue-900 dark:text-blue-200"
+            >
+              <span>
+                Re-running check linked to baseline <span className="font-mono">{parentReportId.slice(0, 18)}</span> for automatic regression diffing.
+              </span>
+              <button
+                type="button"
+                onClick={() => setParentReportId(undefined)}
+                className="text-xs font-medium underline underline-offset-4 cursor-pointer shrink-0"
+              >
+                Unlink
+              </button>
+            </div>
+          )}
 
           {submitError && (
             <div

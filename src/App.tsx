@@ -8,13 +8,24 @@ import {
   CUSTOM_REPORTS_STORAGE_KEY,
   mergeReportsById,
   readClearOnSignOutPreference,
+  readRemediationMap,
   readStoredCustomReports,
+  REMEDIATION_STORAGE_KEY,
+  type BackupImportResult,
   type StoredReportsLoadResult,
   writeClearOnSignOutPreference,
+  writeRemediationMap,
   writeStoredCustomReports,
 } from './lib/reportStorage.ts';
+import { makeRemediationKey } from './lib/qaEngine.ts';
 import { SAMPLE_COVERAGE_MODULES, SAMPLE_REPORTS } from './lib/sampleData.ts';
-import type { LiveMarketSnapshot, QaReport } from './lib/types.ts';
+import type {
+  LiveCoveragePayload,
+  LiveMarketSnapshot,
+  QaReport,
+  RemediationMap,
+  RemediationStatus,
+} from './lib/types.ts';
 import { readJsonResponse } from './lib/api.ts';
 
 const LandingPage = lazy(() => import('./components/LandingPage.tsx').then((m) => ({ default: m.LandingPage })));
@@ -39,6 +50,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [initialStorageState] = useState<StoredReportsLoadResult>(() => readStoredCustomReports());
   const [customReports, setCustomReports] = useState<QaReport[]>(initialStorageState.reports);
+  const [remediationMap, setRemediationMap] = useState<RemediationMap>(() => readRemediationMap());
   const [selectedReportId, setSelectedReportId] = useState<string | null>(
     SAMPLE_REPORTS[0]?.id ?? null
   );
@@ -58,6 +70,8 @@ export default function App() {
   const [marketSnapshot, setMarketSnapshot] = useState<LiveMarketSnapshot | null>(null);
   const [isLoadingMarket, setIsLoadingMarket] = useState(false);
   const [marketError, setMarketError] = useState<string | null>(null);
+  const [liveCoverage, setLiveCoverage] = useState<LiveCoveragePayload | null>(null);
+  const [isLoadingCoverage, setIsLoadingCoverage] = useState(false);
   const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [runnerPrefill, setRunnerPrefill] = useState<QaRunnerPrefill | null>(null);
@@ -69,6 +83,8 @@ export default function App() {
   );
   const marketRequestController = useRef<AbortController | null>(null);
   const healthControllerRef = useRef<AbortController | null>(null);
+  const coverageControllerRef = useRef<AbortController | null>(null);
+  const coverageFetchStartedRef = useRef(false);
   const healthCheckStartedRef = useRef(false);
   const hasUserMutatedReportsRef = useRef(false);
   const isSigningOutRef = useRef(false);
@@ -82,6 +98,10 @@ export default function App() {
       const healthController = healthControllerRef.current;
       healthControllerRef.current = null;
       healthController?.abort('unmounted');
+
+      const covController = coverageControllerRef.current;
+      coverageControllerRef.current = null;
+      covController?.abort('unmounted');
     },
     []
   );
@@ -203,6 +223,35 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [inWorkspace, activeTab]);
 
+  const fetchLiveCoverage = useCallback(async () => {
+    setIsLoadingCoverage(true);
+    coverageControllerRef.current?.abort('superseded');
+    const controller = new AbortController();
+    coverageControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 8_000);
+    try {
+      const res = await fetch('/api/coverage', { signal: controller.signal });
+      const data = await readJsonResponse<LiveCoveragePayload>(res);
+      if (coverageControllerRef.current !== controller) return;
+      if (res.ok && data && (data.source === 'vitest' || data.source === 'unavailable')) {
+        setLiveCoverage(data);
+      }
+    } catch {
+      // Fallback cleanly to illustrative sample coverage modules
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (coverageControllerRef.current === controller) {
+        coverageControllerRef.current = null;
+        setIsLoadingCoverage(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isSigningOutRef.current) return;
+    writeRemediationMap(remediationMap);
+  }, [remediationMap]);
+
   useEffect(() => {
     if (!inWorkspace) return;
     if (!marketSnapshot && !isLoadingMarket && !marketError) {
@@ -212,6 +261,10 @@ export default function App() {
       healthCheckStartedRef.current = true;
       void checkApiHealth();
     }
+    if (!liveCoverage && !coverageFetchStartedRef.current) {
+      coverageFetchStartedRef.current = true;
+      void fetchLiveCoverage();
+    }
   }, [
     inWorkspace,
     marketSnapshot,
@@ -219,8 +272,10 @@ export default function App() {
     marketError,
     geminiConfigured,
     healthError,
+    liveCoverage,
     fetchMarketSnapshot,
     checkApiHealth,
+    fetchLiveCoverage,
   ]);
 
   const allReports = useMemo(
@@ -228,12 +283,27 @@ export default function App() {
     [customReports]
   );
 
+  const effectiveCoverageSource: 'vitest' | 'sample' =
+    liveCoverage?.source === 'vitest' && liveCoverage.modules.length > 0
+      ? 'vitest'
+      : 'sample';
+
+  const effectiveCoverageModules =
+    effectiveCoverageSource === 'vitest' && liveCoverage
+      ? liveCoverage.modules
+      : SAMPLE_COVERAGE_MODULES;
+
   useEffect(() => {
     function syncReports(event: StorageEvent) {
+      if (event.key === REMEDIATION_STORAGE_KEY) {
+        setRemediationMap(readRemediationMap());
+        return;
+      }
       if (event.key === CUSTOM_REPORTS_STORAGE_KEY || event.key === null) {
         const loaded = readStoredCustomReports();
         if (event.key === null && event.newValue === null && loaded.reports.length === 0) {
           setCustomReports([]);
+          setRemediationMap({});
           return;
         }
         if (event.key === CUSTOM_REPORTS_STORAGE_KEY) {
@@ -282,20 +352,80 @@ export default function App() {
     }
   }
 
+  function handleSetRemediation(
+    reportId: string,
+    assertionId: string,
+    status: RemediationStatus,
+    note?: string
+  ) {
+    const key = makeRemediationKey(reportId, assertionId);
+    setRemediationMap((prev) => ({
+      ...prev,
+      [key]: {
+        status,
+        note: note?.trim() ? note.trim().slice(0, 500) : undefined,
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+  }
+
+  function handleRerunReport(report: QaReport) {
+    const fallbackSpec = [
+      `Re-running baseline audit for ${report.screenName} (${report.category}, ${report.environment}).`,
+      report.targetRoute ? `Target route: ${report.targetRoute}` : '',
+      `Baseline summary: ${report.summary}`,
+      report.assertions.length > 0
+        ? `Baseline rules checked: ${report.assertions.map((a) => `${a.ruleCode} (${a.status})`).join(', ')}.`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    setRunnerPrefill({
+      screenName: report.screenName,
+      category: report.category,
+      targetRoute: report.targetRoute ?? '',
+      environment: report.environment,
+      suites: report.suitesRun.length > 0 ? report.suitesRun : ['precision', 'guardrails', 'compliance'],
+      specification: report.specificationSnapshot || fallbackSpec,
+      parentReportId: report.id,
+    });
+    setActiveTab('runner');
+  }
+
+  function handleImportBackup(result: Extract<BackupImportResult, { ok: true }>) {
+    hasUserMutatedReportsRef.current = true;
+    if (result.reports.length > 0) {
+      setCustomReports((prev) => mergeReportsById(prev, result.reports));
+      setSelectedReportId(result.reports[0].id);
+    }
+    if (Object.keys(result.remediationMap).length > 0) {
+      setRemediationMap((prev) => ({
+        ...prev,
+        ...result.remediationMap,
+      }));
+    }
+  }
+
   async function handleSignOut() {
     isSigningOutRef.current = true;
     hasUserMutatedReportsRef.current = false;
     healthCheckStartedRef.current = false;
+    coverageFetchStartedRef.current = false;
     healthControllerRef.current?.abort('signout');
     healthControllerRef.current = null;
     marketRequestController.current?.abort('signout');
     marketRequestController.current = null;
+    coverageControllerRef.current?.abort('signout');
+    coverageControllerRef.current = null;
     setMarketSnapshot(null);
+    setLiveCoverage(null);
     setGeminiConfigured(null);
     setHealthError(null);
     setStorageNotice(null);
     if (clearReportsOnSignOut) {
       setCustomReports([]);
+      setRemediationMap({});
       clearStoredCustomReports();
     }
     await signOut(clearReportsOnSignOut);
@@ -371,7 +501,9 @@ export default function App() {
           {activeTab === 'overview' && (
             <OverviewView
               reports={allReports}
-              coverageModules={SAMPLE_COVERAGE_MODULES}
+              coverageModules={effectiveCoverageModules}
+              coverageSource={effectiveCoverageSource}
+              remediationMap={remediationMap}
               marketSnapshot={marketSnapshot}
               isLoadingMarket={isLoadingMarket}
               marketError={marketError}
@@ -414,6 +546,10 @@ export default function App() {
               reports={allReports}
               selectedReportId={selectedReportId}
               ruleSearchTrigger={ruleSearchTrigger}
+              remediationMap={remediationMap}
+              onSetRemediation={handleSetRemediation}
+              onRerunReport={handleRerunReport}
+              onImportBackup={handleImportBackup}
               onSelectReport={setSelectedReportId}
               onDeleteCustomReport={handleDeleteCustomReport}
               onStartNewCheck={() => setActiveTab('runner')}
@@ -422,7 +558,15 @@ export default function App() {
 
           {activeTab === 'coverage' && (
             <CoverageView
-              modules={SAMPLE_COVERAGE_MODULES}
+              modules={effectiveCoverageModules}
+              source={effectiveCoverageSource}
+              generatedAt={liveCoverage?.generatedAt}
+              statusMessage={liveCoverage?.message}
+              isLoading={isLoadingCoverage}
+              onRefresh={() => {
+                coverageFetchStartedRef.current = true;
+                void fetchLiveCoverage();
+              }}
               onFindRuleInReports={handleFindRuleInReports}
             />
           )}

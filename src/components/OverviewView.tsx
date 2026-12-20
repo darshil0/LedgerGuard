@@ -1,22 +1,30 @@
 import { useMemo, useState } from 'react';
 import { Activity, ArrowUpRight, RefreshCw, Search } from 'lucide-react';
 import { formatQuoteValue } from '../lib/marketUtils.ts';
-import { computeDashboardMetrics, filterReports } from '../lib/qaEngine.ts';
+import {
+  calculateCoverageStats,
+  filterReports,
+  makeRemediationKey,
+} from '../lib/qaEngine.ts';
 import type {
   CheckStatus,
   CoverageModule,
   LiveMarketSnapshot,
   QaReport,
+  RemediationMap,
   ScreenCategory,
 } from '../lib/types.ts';
 import { SCREEN_CATEGORIES } from '../lib/validation.ts';
 import { CoverageModuleChart, PassFailBreakdownChart } from './Charts.tsx';
+import { PassRateTrendChart } from './PassRateTrendChart.tsx';
 import { SeverityBreakdownChart } from './SeverityBreakdownChart.tsx';
 import { formatUtcShort, StatusIndicator } from './StatusIndicator.tsx';
 
 interface OverviewViewProps {
   reports: QaReport[];
   coverageModules: CoverageModule[];
+  coverageSource?: 'vitest' | 'sample';
+  remediationMap?: RemediationMap;
   marketSnapshot: LiveMarketSnapshot | null;
   isLoadingMarket: boolean;
   marketError: string | null;
@@ -31,6 +39,8 @@ interface OverviewViewProps {
 export function OverviewView({
   reports,
   coverageModules,
+  coverageSource = 'sample',
+  remediationMap = {},
   marketSnapshot,
   isLoadingMarket,
   marketError,
@@ -53,10 +63,11 @@ export function OverviewView({
   const sampleCount = reports.length - userReports.length;
   const scopedReports = includeSampleBaseline ? reports : userReports;
 
-  const metrics = useMemo(
-    () => computeDashboardMetrics(scopedReports, coverageModules),
-    [scopedReports, coverageModules]
+  const covStats = useMemo(
+    () => calculateCoverageStats(coverageModules),
+    [coverageModules]
   );
+  const branchCoverageValue = covStats.avgBranchesRaw ?? covStats.avgBranches;
 
   const filteredReports = useMemo(
     () => filterReports(scopedReports, searchQuery, statusFilter, categoryFilter),
@@ -209,56 +220,15 @@ export function OverviewView({
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <section aria-label="QA summary metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Assertion Pass Rate</p>
-          <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {metrics.totalAssertions > 0 ? `${metrics.overallPassRate.toFixed(1)}%` : 'N/A'}
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            {metrics.totalAssertions > 0
-              ? `${metrics.passedAssertions} of ${metrics.totalAssertions} assertions passing`
-              : 'Run an audit or toggle sample baseline'}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Critical &amp; High Blockers</p>
-          <p
-            className={`font-mono text-2xl font-semibold tabular-nums mt-1.5 ${
-              metrics.criticalFailures + metrics.highFailures > 0
-                ? 'text-rose-600 dark:text-rose-400'
-                : 'text-emerald-600 dark:text-emerald-400'
-            }`}
-          >
-            {metrics.criticalFailures + metrics.highFailures}
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            {metrics.criticalFailures} critical · {metrics.highFailures} high · {metrics.warningAssertions} warnings
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Unweighted Branch Coverage (Illustrative)</p>
-          <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {metrics.averageBranchCoverage.toFixed(1)}%
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            Sample unweighted avg ({coverageModules.length} modules)
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Mean Audit Latency</p>
-          <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {metrics.totalReports > 0 ? `${(metrics.meanDurationMs / 1000).toFixed(2)}s` : 'N/A'}
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            {metrics.totalReports} {includeSampleBaseline ? 'scoped' : 'live'} audited screens
-          </p>
-        </div>
-      </section>
+      {/* Time-Series Pass-Rate Trend & Remediation Rail */}
+      <PassRateTrendChart
+        reports={scopedReports}
+        remediationMap={remediationMap}
+        branchCoverage={branchCoverageValue}
+        coverageSource={coverageSource}
+        isDark={isDark}
+        onInspectReport={onInspectReport}
+      />
 
       {/* Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -427,7 +397,24 @@ export function OverviewView({
                       <StatusIndicator status={report.status} />
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                      {report.passCount}P / {report.warningCount}W / {report.failCount}F
+                      <span>
+                        {report.passCount}P / {report.warningCount}W / {report.failCount}F
+                      </span>
+                      {(() => {
+                        const unresolved = report.assertions.filter((a) => {
+                          if (a.status === 'passed') return false;
+                          const rem = remediationMap[makeRemediationKey(report.id, a.id)];
+                          return !rem || rem.status === 'open';
+                        }).length;
+                        if (report.passCount === report.assertions.length || unresolved === 0) {
+                          return null;
+                        }
+                        return (
+                          <span className="ml-2 text-[11px] text-rose-600 dark:text-rose-400">
+                            ({unresolved} open)
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                       {formatUtcShort(report.executedAt)}

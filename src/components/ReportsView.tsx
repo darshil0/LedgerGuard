@@ -1,19 +1,26 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent } from 'react';
 import {
   ArrowUpRight,
   Download,
   FileSpreadsheet,
+  GitCompare,
+  Play,
   RotateCcw,
   Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { isSafeHttpUrl } from '../lib/marketUtils.ts';
 import {
+  computeReportDiff,
   DEFAULT_REPORT_FILTER_CRITERIA,
   filterReportsWithAssertions,
   flattenFilteredAssertions,
   hasActiveReportFilters,
+  makeRemediationKey,
+  summarizeRemediation,
 } from '../lib/qaEngine.ts';
 import {
   buildExportFilename,
@@ -21,10 +28,17 @@ import {
   formatReportAsJson,
   UTF8_BOM,
 } from '../lib/reportExport.ts';
+import {
+  formatReportsBackupJson,
+  parseReportsBackupJson,
+  type BackupImportResult,
+} from '../lib/reportStorage.ts';
 import type {
   CheckStatus,
   CheckSuiteId,
   QaReport,
+  RemediationMap,
+  RemediationStatus,
   ReportFilterCriteria,
   ScreenCategory,
   SeverityLevel,
@@ -46,6 +60,15 @@ interface ReportsViewProps {
   reports: QaReport[];
   selectedReportId: string | null;
   ruleSearchTrigger?: RuleSearchTrigger | null;
+  remediationMap?: RemediationMap;
+  onSetRemediation?: (
+    reportId: string,
+    assertionId: string,
+    status: RemediationStatus,
+    note?: string
+  ) => void;
+  onRerunReport?: (report: QaReport) => void;
+  onImportBackup?: (result: Extract<BackupImportResult, { ok: true }>) => void;
   onSelectReport: (id: string) => void;
   onDeleteCustomReport: (id: string) => void;
   onStartNewCheck: () => void;
@@ -60,10 +83,26 @@ const SEVERITY_OPTIONS: Array<{ value: SeverityLevel; label: string }> = [
   { value: 'low', label: 'Low' },
 ];
 
+const REMEDIATION_LABELS: Record<RemediationStatus, string> = {
+  open: 'Open',
+  resolved: 'Resolved',
+  accepted_risk: 'Accepted Risk',
+};
+
+const REMEDIATION_STYLES: Record<RemediationStatus, string> = {
+  open: 'text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30',
+  resolved: 'text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30',
+  accepted_risk: 'text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/30',
+};
+
 export function ReportsView({
   reports,
   selectedReportId,
   ruleSearchTrigger,
+  remediationMap = {},
+  onSetRemediation,
+  onRerunReport,
+  onImportBackup,
   onSelectReport,
   onDeleteCustomReport,
   onStartNewCheck,
@@ -73,6 +112,11 @@ export function ReportsView({
   );
   const [displayMode, setDisplayMode] = useState<ReportsDisplayMode>('by-report');
   const [lastExportLabel, setLastExportLabel] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [compareBaselineId, setCompareBaselineId] = useState<string>('');
+  const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!ruleSearchTrigger) return;
@@ -104,6 +148,29 @@ export function ReportsView({
     );
   }, [filteredEntries, selectedReportId]);
 
+  const activeReportId = activeEntry?.report.id ?? null;
+  const activeParentReportId = activeEntry?.report.parentReportId ?? '';
+
+  useEffect(() => {
+    if (activeParentReportId && reports.some((r) => r.id === activeParentReportId)) {
+      setCompareBaselineId(activeParentReportId);
+    } else {
+      setCompareBaselineId('');
+    }
+  }, [activeReportId, activeParentReportId, reports]);
+
+  const diffResult = useMemo(() => {
+    if (!activeEntry || !compareBaselineId || compareBaselineId === activeEntry.report.id) {
+      return null;
+    }
+    const baseline = reports.find((r) => r.id === compareBaselineId);
+    if (!baseline) return null;
+    return {
+      baseline,
+      diff: computeReportDiff(baseline, activeEntry.report),
+    };
+  }, [activeEntry, compareBaselineId, reports]);
+
   function handleResetFilters() {
     setCriteria(DEFAULT_REPORT_FILTER_CRITERIA);
   }
@@ -127,6 +194,137 @@ export function ReportsView({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 
     setLastExportLabel(`Exported ${filename}`);
+  }
+
+  function handleExportBackup() {
+    const customReports = reports.filter((r) => r.source !== 'sample');
+    const json = formatReportsBackupJson(customReports, remediationMap);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filename = `ledgerguard-backup-${stamp}.json`;
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setBackupNotice({
+      kind: 'ok',
+      text: `Exported backup (${customReports.length} custom report${customReports.length === 1 ? '' : 's'}).`,
+    });
+  }
+
+  function handleImportFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > 2_500_000) {
+      setBackupNotice({ kind: 'error', text: 'Backup file exceeds the 2.5 MB limit.' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const result = parseReportsBackupJson(text);
+      if (!result.ok) {
+        setBackupNotice({ kind: 'error', text: result.error });
+        return;
+      }
+      onImportBackup?.(result);
+      const skipped =
+        result.skippedReports + result.skippedRemediation > 0
+          ? ` (${result.skippedReports} report(s) and ${result.skippedRemediation} status note(s) skipped)`
+          : '';
+      setBackupNotice({
+        kind: 'ok',
+        text: `Imported ${result.reports.length} report(s) and ${Object.keys(result.remediationMap).length} remediation update(s)${skipped}.`,
+      });
+    };
+    reader.onerror = () => {
+      setBackupNotice({ kind: 'error', text: 'Unable to read the selected backup file.' });
+    };
+    reader.readAsText(file);
+  }
+
+  function renderRemediationControl(reportId: string, assertionId: string) {
+    const key = makeRemediationKey(reportId, assertionId);
+    const entry = remediationMap[key];
+    const currentStatus: RemediationStatus = entry?.status ?? 'open';
+    const isEditing = editingNoteKey === key;
+
+    return (
+      <div className="pt-1.5 flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label htmlFor={`rem-${key}`} className="text-[11px] text-slate-500 dark:text-slate-400">
+            Status:
+          </label>
+          <select
+            id={`rem-${key}`}
+            value={currentStatus}
+            onChange={(e) => {
+              const nextStatus = e.target.value as RemediationStatus;
+              onSetRemediation?.(reportId, assertionId, nextStatus, entry?.note);
+            }}
+            className={`min-h-7 px-2 py-0.5 text-[11px] font-medium rounded-md border cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 ${REMEDIATION_STYLES[currentStatus]}`}
+          >
+            {(['open', 'resolved', 'accepted_risk'] as const).map((st) => (
+              <option key={st} value={st}>
+                {REMEDIATION_LABELS[st]}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => {
+              if (isEditing) {
+                setEditingNoteKey(null);
+              } else {
+                setEditingNoteKey(key);
+                setNoteDraft(entry?.note ?? '');
+              }
+            }}
+            className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline underline-offset-4 cursor-pointer"
+          >
+            {isEditing ? 'Cancel note' : entry?.note ? 'Edit note' : 'Add note'}
+          </button>
+          {!isEditing && entry?.note && (
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 italic">
+              “{entry.note}”
+            </span>
+          )}
+        </div>
+
+        {isEditing && (
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <input
+              type="text"
+              value={noteDraft}
+              maxLength={500}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              placeholder="Optional ticket ID or acceptance rationale..."
+              className="flex-1 min-h-8 px-2.5 py-1 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                onSetRemediation?.(
+                  reportId,
+                  assertionId,
+                  currentStatus,
+                  noteDraft.trim() || undefined
+                );
+                setEditingNoteKey(null);
+              }}
+              className="min-h-8 px-3 py-1 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-500 cursor-pointer shrink-0"
+            >
+              Save Note
+            </button>
+          </div>
+        )}
+      </div>
+    );
   }
 
   if (reports.length === 0) {
@@ -327,15 +525,40 @@ export function ReportsView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between md:justify-end gap-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between md:justify-end gap-2.5 text-xs">
             <span
               aria-live="polite"
-              className="font-mono tabular-nums text-slate-500 dark:text-slate-400"
+              className="font-mono tabular-nums text-slate-500 dark:text-slate-400 mr-1"
             >
               {filteredEntries.length} {filteredEntries.length === 1 ? 'report' : 'reports'} ·{' '}
               {flattenedHits.length}{' '}
               {flattenedHits.length === 1 ? 'assertion' : 'assertions'}
             </span>
+
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleImportFileChange}
+              className="sr-only"
+              aria-label="Import LedgerGuard JSON backup"
+            />
+            <button
+              type="button"
+              onClick={handleExportBackup}
+              className="min-h-9 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3 h-3" aria-hidden="true" />
+              <span>Export Backup</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => backupInputRef.current?.click()}
+              className="min-h-9 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3 h-3" aria-hidden="true" />
+              <span>Import Backup</span>
+            </button>
 
             {filtersActive && (
               <button
@@ -349,6 +572,27 @@ export function ReportsView({
             )}
           </div>
         </div>
+
+        {backupNotice && (
+          <div
+            role={backupNotice.kind === 'error' ? 'alert' : 'status'}
+            className={`mt-3 rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
+              backupNotice.kind === 'error'
+                ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200'
+                : 'border-emerald-300 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
+            }`}
+          >
+            <span>{backupNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setBackupNotice(null)}
+              aria-label="Dismiss backup notice"
+              className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Filtered Empty State */}
@@ -484,12 +728,15 @@ export function ReportsView({
                 </div>
 
                 {assertion.status !== 'passed' && (
-                  <p className="text-xs text-slate-700 dark:text-slate-300 pt-0.5">
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      Remediation:{' '}
-                    </span>
-                    {assertion.remediation}
-                  </p>
+                  <div className="space-y-1">
+                    <p className="text-xs text-slate-700 dark:text-slate-300 pt-0.5">
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        Remediation:{' '}
+                      </span>
+                      {assertion.remediation}
+                    </p>
+                    {renderRemediationControl(report.id, assertion.id)}
+                  </div>
                 )}
               </article>
             ))}
@@ -602,6 +849,17 @@ export function ReportsView({
 
                   <div className="flex flex-col items-start sm:items-end gap-1.5 shrink-0">
                     <div className="flex flex-wrap items-center gap-2">
+                      {onRerunReport && (
+                        <button
+                          type="button"
+                          onClick={() => onRerunReport(activeReport)}
+                          className="min-h-9 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-500 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-500"
+                        >
+                          <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Re-run Audit</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => handleExport(activeReport, 'json')}
@@ -727,23 +985,138 @@ export function ReportsView({
                   </div>
                 )}
 
-                <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
-                    <span className="text-emerald-700 dark:text-emerald-400">
-                      {activeReport.passCount} Passed
-                    </span>
-                    <span className="text-amber-700 dark:text-amber-400">
-                      {activeReport.warningCount} Warnings
-                    </span>
-                    <span className="text-rose-700 dark:text-rose-400">
-                      {activeReport.failCount} Failed
-                    </span>
+                <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800/80 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums">
+                      <span className="text-emerald-700 dark:text-emerald-400">
+                        {activeReport.passCount} Passed
+                      </span>
+                      <span className="text-amber-700 dark:text-amber-400">
+                        {activeReport.warningCount} Warnings
+                      </span>
+                      <span className="text-rose-700 dark:text-rose-400">
+                        {activeReport.failCount} Failed
+                      </span>
+                      {(() => {
+                        const rem = summarizeRemediation([activeReport], remediationMap);
+                        if (rem.open + rem.resolved + rem.acceptedRisk === 0) return null;
+                        return (
+                          <span className="text-slate-500 dark:text-slate-400">
+                            · {rem.open} Open · {rem.resolved} Resolved · {rem.acceptedRisk} Accepted
+                          </span>
+                        );
+                      })()}
+                    </div>
+
+                    <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      Showing {visibleAssertions.length} of {activeReport.assertions.length}{' '}
+                      assertions
+                    </p>
                   </div>
 
-                  <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    Showing {visibleAssertions.length} of {activeReport.assertions.length}{' '}
-                    assertions
-                  </p>
+                  {/* Compare against baseline selector & regression diff */}
+                  {reports.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <GitCompare className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                      <label htmlFor="report-diff-baseline" className="text-slate-600 dark:text-slate-300 font-medium">
+                        Compare vs baseline:
+                      </label>
+                      <select
+                        id="report-diff-baseline"
+                        value={compareBaselineId}
+                        onChange={(e) => setCompareBaselineId(e.target.value)}
+                        className="min-h-8 max-w-full sm:max-w-xs px-2.5 py-1 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      >
+                        <option value="">None</option>
+                        {reports
+                          .filter((r) => r.id !== activeReport.id)
+                          .map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.screenName} ({formatUtcShort(r.executedAt)})
+                              {r.id === activeReport.parentReportId ? ' — Parent' : ''}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {diffResult && (
+                    <div
+                      aria-label="Run-to-run regression diff"
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 space-y-2.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-semibold text-slate-900 dark:text-white">
+                          Diff vs {diffResult.baseline.screenName}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[11px]">
+                          <span
+                            className={
+                              diffResult.diff.passRateDelta > 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : diffResult.diff.passRateDelta < 0
+                                  ? 'text-rose-700 dark:text-rose-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                            }
+                          >
+                            Pass rate: {diffResult.diff.baselinePassRate.toFixed(1)}% →{' '}
+                            {diffResult.diff.currentPassRate.toFixed(1)}% (
+                            {diffResult.diff.passRateDelta >= 0 ? '+' : ''}
+                            {diffResult.diff.passRateDelta.toFixed(1)} pts)
+                          </span>
+                          <span className="text-rose-700 dark:text-rose-400">
+                            {diffResult.diff.regressions.length} Regressions
+                          </span>
+                          <span className="text-emerald-700 dark:text-emerald-400">
+                            {diffResult.diff.fixes.length} Fixes
+                          </span>
+                          <span className="text-blue-700 dark:text-blue-400">
+                            {diffResult.diff.added.length} New
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {diffResult.diff.removed.length} Removed
+                          </span>
+                        </div>
+                      </div>
+
+                      {(diffResult.diff.regressions.length > 0 ||
+                        diffResult.diff.fixes.length > 0 ||
+                        diffResult.diff.added.length > 0) && (
+                        <ul className="divide-y divide-slate-200/70 dark:divide-slate-800 pt-1">
+                          {diffResult.diff.regressions.map((item) => (
+                            <li key={`reg-${item.key}`} className="py-1.5 flex items-center justify-between gap-2">
+                              <span className="text-rose-700 dark:text-rose-400 font-medium">
+                                Regression · <span className="font-mono">{item.ruleCode}</span> {item.title}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                                {item.baselineAssertion?.status} → {item.currentAssertion?.status}
+                              </span>
+                            </li>
+                          ))}
+                          {diffResult.diff.fixes.map((item) => (
+                            <li key={`fix-${item.key}`} className="py-1.5 flex items-center justify-between gap-2">
+                              <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                                Fixed · <span className="font-mono">{item.ruleCode}</span> {item.title}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                                {item.baselineAssertion?.status} → {item.currentAssertion?.status}
+                              </span>
+                            </li>
+                          ))}
+                          {diffResult.diff.added.map((item) => (
+                            <li key={`add-${item.key}`} className="py-1.5 flex items-center justify-between gap-2">
+                              <span className="text-blue-700 dark:text-blue-400 font-medium">
+                                New · <span className="font-mono">{item.ruleCode}</span> {item.title}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                                {item.currentAssertion?.status}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -825,12 +1198,15 @@ export function ReportsView({
                       </div>
 
                       {assertion.status !== 'passed' && (
-                        <p className="text-xs text-slate-700 dark:text-slate-300 pt-0.5">
-                          <span className="font-semibold text-slate-900 dark:text-white">
-                            Remediation:{' '}
-                          </span>
-                          {assertion.remediation}
-                        </p>
+                        <div className="space-y-1">
+                          <p className="text-xs text-slate-700 dark:text-slate-300 pt-0.5">
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              Remediation:{' '}
+                            </span>
+                            {assertion.remediation}
+                          </p>
+                          {renderRemediationControl(activeReport.id, assertion.id)}
+                        </div>
                       )}
                     </article>
                   ))

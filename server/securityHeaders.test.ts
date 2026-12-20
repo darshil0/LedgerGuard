@@ -23,6 +23,7 @@ import {
   SLIDING_REFRESH_THRESHOLD_MS,
 } from './auth.ts';
 import { LoginBackoffTracker, SlidingWindowRateLimiter } from './rateLimit.ts';
+import { parseVitestCoverageSummary } from './coverageData.ts';
 
 test('buildSecurityHeaders enforces strict CSP, nosniff, referrer, cross-domain, and permissions policies', () => {
   const prodHeaders = buildSecurityHeaders(true);
@@ -613,5 +614,84 @@ test('hardened auth, logging, LRU rate limiter, backoff pruning, and spoofed X-F
     else process.env.TRUST_PROXY_HOPS = prevTrustProxy;
   }
 });
+
+test('parseVitestCoverageSummary parses valid summaries, rejects bad shapes, and GET /api/coverage requires auth', async () => {
+  const invalid = parseVitestCoverageSummary(null, '/repo', '2026-04-01T12:00:00.000Z');
+  assert.equal(invalid.source, 'unavailable');
+  assert.equal(invalid.modules.length, 0);
+
+  const empty = parseVitestCoverageSummary({ total: {} }, '/repo', '2026-04-01T12:00:00.000Z');
+  assert.equal(empty.source, 'unavailable');
+
+  const valid = parseVitestCoverageSummary(
+    {
+      total: { statements: { total: 100, covered: 95, pct: 95 } },
+      '/repo/src/lib/qaEngine.ts': {
+        statements: { total: 100, covered: 98, pct: 98 },
+        branches: { total: 50, covered: 46, pct: 92 },
+        functions: { total: 20, covered: 20, pct: 100 },
+        lines: { total: 100, covered: 98, pct: 98 },
+      },
+      '/repo/src/lib/customHelper.ts': {
+        statements: { total: 10, covered: 8 },
+        branches: { total: 10, covered: 7 },
+      },
+    },
+    '/repo',
+    '2026-04-01T12:00:00.000Z'
+  );
+  assert.equal(valid.source, 'vitest');
+  assert.equal(valid.modules.length, 2);
+  const qaMod = valid.modules.find((m) => m.modulePath === 'src/lib/qaEngine.ts');
+  assert.ok(qaMod);
+  assert.equal(qaMod.domain, 'Order Execution');
+  assert.equal(qaMod.branchCoverage, 92);
+  assert.equal(qaMod.invariants.every((i) => i.covered), true);
+
+  const customMod = valid.modules.find((m) => m.modulePath === 'src/lib/customHelper.ts');
+  assert.ok(customMod);
+  assert.equal(customMod.statementCoverage, 80);
+  assert.equal(customMod.invariants[0].covered, false);
+
+  const testPassword = 'coverage-test-password-16chars';
+  const authConfig = buildAuthConfigFromPassword(
+    testPassword,
+    'coverage-test-session-secret-at-least-32-chars',
+    'env'
+  );
+  const app = createApp({ authConfig });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const unauthRes = await fetch(`${baseUrl}/api/coverage`);
+    assert.equal(unauthRes.status, 401);
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: testPassword }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0];
+
+    const covRes = await fetch(`${baseUrl}/api/coverage`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(covRes.status, 200);
+    assert.equal(covRes.headers.get('cache-control'), 'no-store');
+    const body = (await covRes.json()) as { source: string; modules: unknown[] };
+    assert.ok(body.source === 'vitest' || body.source === 'unavailable');
+    assert.ok(Array.isArray(body.modules));
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
 
 

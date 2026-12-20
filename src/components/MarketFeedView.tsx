@@ -12,6 +12,7 @@ import { readJsonResponse } from '../lib/api.ts';
 import { formatQuoteValue, isSafeHttpUrl } from '../lib/marketUtils.ts';
 import type {
   CheckSuiteId,
+  EnvironmentType,
   GeminiIntelligenceBrief,
   IntelligenceFocus,
   LiveMarketSnapshot,
@@ -23,8 +24,10 @@ export interface QaRunnerPrefill {
   screenName: string;
   category: ScreenCategory;
   targetRoute: string;
+  environment?: EnvironmentType;
   suites: CheckSuiteId[];
   specification: string;
+  parentReportId?: string;
 }
 
 interface MarketFeedViewProps {

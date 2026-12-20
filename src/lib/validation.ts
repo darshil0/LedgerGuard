@@ -285,6 +285,11 @@ export const qaAnalysisRequestSchema = z
       .max(5)
       .transform((arr) => Array.from(new Set(arr))),
     includeLiveMarketContext: z.boolean().optional(),
+    parentReportId: z
+      .string()
+      .max(120, 'Parent report ID is too long.')
+      .optional()
+      .transform((v) => (v ? sanitizeText(v) : '')),
     screenshotBase64: z
       .string()
       .max(MAX_SCREENSHOT_BASE64_LENGTH, 'Screenshot exceeds the 4 MB upload limit.')
@@ -360,6 +365,7 @@ export function validateQaRequest(input: unknown): ValidationResult {
       data: {
         ...parsed.data,
         targetRoute: parsed.data.targetRoute || undefined,
+        parentReportId: parsed.data.parentReportId || undefined,
       },
     };
   }

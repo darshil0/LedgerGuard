@@ -5,9 +5,13 @@ import type {
   DashboardMetrics,
   FailureSeverityTier,
   FilteredReportEntry,
+  PassRateTrendPoint,
   QaAnalysisRequest,
   QaAssertion,
   QaReport,
+  RemediationMap,
+  ReportDiffItem,
+  ReportDiffResult,
   ReportFilterCriteria,
   ScreenCategory,
   SeverityBreakdownItem,
@@ -794,4 +798,224 @@ export function flattenFilteredAssertions(
 
   return hits;
 }
+
+export function makeRemediationKey(reportId: string, assertionId: string): string {
+  return `${reportId}::${assertionId}`;
+}
+
+export function summarizeRemediation(
+  reports: QaReport[],
+  remediationMap: RemediationMap
+): { open: number; resolved: number; acceptedRisk: number } {
+  let open = 0;
+  let resolved = 0;
+  let acceptedRisk = 0;
+
+  for (const report of reports) {
+    for (const assertion of report.assertions) {
+      if (assertion.status === 'passed') continue;
+      const entry = remediationMap[makeRemediationKey(report.id, assertion.id)];
+      if (entry?.status === 'resolved') {
+        resolved += 1;
+      } else if (entry?.status === 'accepted_risk') {
+        acceptedRisk += 1;
+      } else {
+        open += 1;
+      }
+    }
+  }
+
+  return { open, resolved, acceptedRisk };
+}
+
+const STATUS_SCORE: Record<CheckStatus, number> = {
+  failed: 0,
+  warning: 1,
+  passed: 2,
+};
+
+function computeSingleReportPassRate(report: QaReport): number {
+  if (report.assertions.length === 0) return 0;
+  const passed = report.assertions.filter((a) => a.status === 'passed').length;
+  return Math.round((passed / report.assertions.length) * 1000) / 10;
+}
+
+function buildAssertionMatchKeys(assertions: QaAssertion[]): Map<string, QaAssertion> {
+  const countsByCode = new Map<string, number>();
+  for (const a of assertions) {
+    const code = a.ruleCode.trim().toUpperCase();
+    countsByCode.set(code, (countsByCode.get(code) ?? 0) + 1);
+  }
+
+  const map = new Map<string, QaAssertion>();
+  for (const a of assertions) {
+    const code = a.ruleCode.trim().toUpperCase();
+    const key =
+      (countsByCode.get(code) ?? 0) === 1
+        ? code
+        : `${code}::${a.title.trim().toLowerCase()}`;
+    map.set(key, a);
+  }
+  return map;
+}
+
+export function computeReportDiff(baseline: QaReport, current: QaReport): ReportDiffResult {
+  const baseMap = buildAssertionMatchKeys(baseline.assertions);
+  const currMap = buildAssertionMatchKeys(current.assertions);
+
+  const regressions: ReportDiffItem[] = [];
+  const fixes: ReportDiffItem[] = [];
+  const added: ReportDiffItem[] = [];
+  const removed: ReportDiffItem[] = [];
+  const unchanged: ReportDiffItem[] = [];
+
+  for (const [key, curr] of currMap.entries()) {
+    const prev = baseMap.get(key);
+    if (!prev) {
+      added.push({
+        key,
+        ruleCode: curr.ruleCode,
+        title: curr.title,
+        kind: 'added',
+        currentAssertion: curr,
+      });
+      continue;
+    }
+
+    const prevScore = STATUS_SCORE[prev.status];
+    const currScore = STATUS_SCORE[curr.status];
+    if (currScore < prevScore) {
+      regressions.push({
+        key,
+        ruleCode: curr.ruleCode,
+        title: curr.title,
+        kind: 'regression',
+        baselineAssertion: prev,
+        currentAssertion: curr,
+      });
+    } else if (currScore > prevScore) {
+      fixes.push({
+        key,
+        ruleCode: curr.ruleCode,
+        title: curr.title,
+        kind: 'fix',
+        baselineAssertion: prev,
+        currentAssertion: curr,
+      });
+    } else {
+      unchanged.push({
+        key,
+        ruleCode: curr.ruleCode,
+        title: curr.title,
+        kind: 'unchanged',
+        baselineAssertion: prev,
+        currentAssertion: curr,
+      });
+    }
+  }
+
+  for (const [key, prev] of baseMap.entries()) {
+    if (!currMap.has(key)) {
+      removed.push({
+        key,
+        ruleCode: prev.ruleCode,
+        title: prev.title,
+        kind: 'removed',
+        baselineAssertion: prev,
+      });
+    }
+  }
+
+  const baselinePassRate = computeSingleReportPassRate(baseline);
+  const currentPassRate = computeSingleReportPassRate(current);
+  const countFailedSeverity = (report: QaReport, severity: SeverityLevel) =>
+    report.assertions.filter((a) => a.status === 'failed' && a.severity === severity).length;
+
+  return {
+    baselineId: baseline.id,
+    currentId: current.id,
+    baselinePassRate,
+    currentPassRate,
+    passRateDelta: Math.round((currentPassRate - baselinePassRate) * 10) / 10,
+    criticalDelta: countFailedSeverity(current, 'critical') - countFailedSeverity(baseline, 'critical'),
+    highDelta: countFailedSeverity(current, 'high') - countFailedSeverity(baseline, 'high'),
+    regressions,
+    fixes,
+    added,
+    removed,
+    unchanged,
+  };
+}
+
+export function computePassRateTrend(
+  reports: QaReport[],
+  remediationMap: RemediationMap = {}
+): PassRateTrendPoint[] {
+  const sorted = [...reports].sort(
+    (a, b) => Date.parse(a.executedAt) - Date.parse(b.executedAt)
+  );
+
+  const points: PassRateTrendPoint[] = [];
+  for (let i = 0; i < sorted.length; i += 1) {
+    const report = sorted[i];
+    let passed = 0;
+    let warning = 0;
+    let failed = 0;
+    let openFailures = 0;
+    let resolvedOrAccepted = 0;
+
+    for (const assertion of report.assertions) {
+      if (assertion.status === 'passed') {
+        passed += 1;
+      } else {
+        const remStatus = remediationMap[makeRemediationKey(report.id, assertion.id)]?.status;
+        if (remStatus === 'resolved' || remStatus === 'accepted_risk') {
+          resolvedOrAccepted += 1;
+        } else if (assertion.status === 'failed') {
+          openFailures += 1;
+        }
+        if (assertion.status === 'warning') warning += 1;
+        else failed += 1;
+      }
+    }
+
+    const totalAssertions = report.assertions.length;
+    const passRate = totalAssertions > 0 ? Math.round((passed / totalAssertions) * 1000) / 10 : 0;
+    const windowStart = Math.max(0, i - 2);
+    const prevSlice = points.slice(windowStart);
+    const rollingAvg =
+      Math.round(
+        ((prevSlice.reduce((sum, pt) => sum + pt.passRate, 0) + passRate) /
+          (prevSlice.length + 1)) *
+          10
+      ) / 10;
+
+    const parsedDate = new Date(report.executedAt);
+    const label = Number.isNaN(parsedDate.getTime())
+      ? `#${i + 1}`
+      : parsedDate.toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          timeZone: 'UTC',
+        });
+
+    points.push({
+      reportId: report.id,
+      screenName: report.screenName,
+      dateIso: report.executedAt,
+      label,
+      passRate,
+      rollingAvg,
+      totalAssertions,
+      passed,
+      warning,
+      failed,
+      openFailures,
+      resolvedOrAccepted,
+    });
+  }
+
+  return points;
+}
+
 

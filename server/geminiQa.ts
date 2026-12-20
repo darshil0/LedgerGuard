@@ -430,6 +430,8 @@ export async function analyzeFinancialScreen(
     suitesRun: req.suites,
     assertions: combinedAssertions,
     source: reportSource,
+    parentReportId: req.parentReportId || undefined,
+    specificationSnapshot: specRedacted.redactedText.slice(0, 12_000),
     requestId,
     inputHash,
     promptHash,

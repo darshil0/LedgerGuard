@@ -12,6 +12,7 @@ import {
   validateGeminiModelAtStartup,
 } from './server/geminiQa.ts';
 import { fetchLiveMarketSnapshot } from './server/marketData.ts';
+import { readLiveVitestCoverage } from './server/coverageData.ts';
 import { createRateLimitMiddleware, extractClientKey, LoginBackoffTracker } from './server/rateLimit.ts';
 import { intelligenceRequestSchema, validateQaRequest } from './src/lib/validation.ts';
 import {
@@ -356,6 +357,12 @@ export function createApp(options: AppOptions = {}) {
       status: 'ok',
       geminiConfigured: isGeminiConfigured(),
     });
+  });
+
+  app.get('/api/coverage', requireAuthenticated, async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const payload = await readLiveVitestCoverage(__dirname);
+    res.status(200).json(payload);
   });
 
   app.get('/api/market/snapshot', requireAuthenticated, snapshotLimiter, async (req: Request, res: Response) => {

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight, Search, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, Loader2, RefreshCw, Search, XCircle } from 'lucide-react';
 import { calculateCoverageStats } from '../lib/qaEngine.ts';
 import type { CoverageModule, ScreenCategory } from '../lib/types.ts';
 import { SCREEN_CATEGORIES } from '../lib/validation.ts';
@@ -7,10 +7,23 @@ import { formatUtcShort } from './StatusIndicator.tsx';
 
 interface CoverageViewProps {
   modules: CoverageModule[];
+  source: 'vitest' | 'sample';
+  generatedAt?: string | null;
+  statusMessage?: string | null;
+  isLoading?: boolean;
+  onRefresh?: () => void;
   onFindRuleInReports: (ruleCode: string) => void;
 }
 
-export function CoverageView({ modules, onFindRuleInReports }: CoverageViewProps) {
+export function CoverageView({
+  modules,
+  source,
+  generatedAt,
+  statusMessage,
+  isLoading = false,
+  onRefresh,
+  onFindRuleInReports,
+}: CoverageViewProps) {
   const [query, setQuery] = useState('');
   const [domainFilter, setDomainFilter] = useState<'all' | ScreenCategory>('all');
   const [uncoveredOnly, setUncoveredOnly] = useState(false);
@@ -45,10 +58,42 @@ export function CoverageView({ modules, onFindRuleInReports }: CoverageViewProps
     <div className="space-y-6">
       <div
         role="note"
-        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 px-4 py-3 text-xs text-slate-600 dark:text-slate-300"
+        className={`rounded-xl border px-4 py-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          source === 'vitest'
+            ? 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-200'
+            : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-600 dark:text-slate-300'
+        }`}
       >
-        <strong className="text-slate-900 dark:text-white">Illustrative Reference Data:</strong>{' '}
-        These sample financial domain modules illustrate invariant-to-rule mapping. Aggregate statement and branch percentages display <span className="font-mono">N/A</span> unless raw covered/total counts are supplied.
+        <div>
+          {source === 'vitest' ? (
+            <>
+              <strong className="font-semibold">Live Vitest Coverage:</strong>{' '}
+              Loaded from <span className="font-mono">coverage/coverage-summary.json</span>
+              {generatedAt ? ` · Generated ${formatUtcShort(generatedAt)}` : ''}
+            </>
+          ) : (
+            <>
+              <strong className="text-slate-900 dark:text-white">Illustrative Reference Data:</strong>{' '}
+              {statusMessage ??
+                'Run npm run test:coverage to display live Vitest module coverage here.'}
+            </>
+          )}
+        </div>
+        {onRefresh && (
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={isLoading}
+            className="min-h-8 inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            {isLoading ? (
+              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+            )}
+            <span>{isLoading ? 'Loading…' : 'Refresh Coverage'}</span>
+          </button>
+        )}
       </div>
 
       {/* Coverage Summary Strip */}
@@ -60,13 +105,15 @@ export function CoverageView({ modules, onFindRuleInReports }: CoverageViewProps
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {stats.avgStatementsRaw !== null
-              ? `Across ${modules.length} core domain modules`
+              ? `Across ${modules.length} ${source === 'vitest' ? 'instrumented' : 'core domain'} modules`
               : `Unweighted sample avg: ${stats.avgStatements.toFixed(1)}%`}
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Weighted Branch Coverage (Illustrative)</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {source === 'vitest' ? 'Weighted Branch Coverage' : 'Weighted Branch Coverage (Illustrative)'}
+          </p>
           <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
             {stats.avgBranchesRaw !== null ? `${stats.avgBranchesRaw.toFixed(1)}%` : 'N/A'}
           </p>
@@ -78,12 +125,14 @@ export function CoverageView({ modules, onFindRuleInReports }: CoverageViewProps
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1623] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Unit Test Suite</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {source === 'vitest' ? 'Functions Covered' : 'Unit Test Suite'}
+          </p>
           <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white mt-1.5">
             {stats.totalTestsPassing} / {stats.totalTests}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Sample reference suite counts
+            {source === 'vitest' ? 'Live Vitest function counts' : 'Sample reference suite counts'}
           </p>
         </div>
 
