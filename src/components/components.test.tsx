@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { AccessGate } from './AccessGate.tsx';
 import { CoverageView } from './CoverageView.tsx';
+import { OverviewView } from './OverviewView.tsx';
 import { ReportsView } from './ReportsView.tsx';
 import { RunCheckView } from './RunCheckView.tsx';
 import { WorkspaceShell } from './WorkspaceShell.tsx';
@@ -123,6 +124,34 @@ describe('UI component rendering (T5)', () => {
     );
     expect(sampleHtml).toContain('Illustrative Reference Data');
     expect(sampleHtml).toContain('Run npm run test:coverage to generate live metrics.');
+  });
+
+  it('renders OverviewView with the pass-rate trend chart and remediation rail instead of static KPI cards', () => {
+    const html = renderToStaticMarkup(
+      createElement(OverviewView, {
+        reports: SAMPLE_REPORTS,
+        coverageModules: SAMPLE_COVERAGE_MODULES,
+        coverageSource: 'vitest',
+        remediationMap: {},
+        marketSnapshot: MOCK_SNAPSHOT,
+        isLoadingMarket: false,
+        marketError: null,
+        isDark: true,
+        onRefreshMarket: () => {},
+        onOpenMarketFeed: () => {},
+        onInspectReport: () => {},
+        onStartNewCheck: () => {},
+      })
+    );
+    expect(html).toContain('Last 7 Days');
+    expect(html).toContain('Last 30 Days');
+    expect(html).toContain('All Time');
+    expect(html).toContain('Assertion Pass-Rate Trend');
+    expect(html).toContain('3-Run Avg');
+    expect(html).toContain('Latest Run Pass Rate');
+    expect(html).toContain('Remediation Queue');
+    expect(html).toContain('Branch Coverage (Live Vitest)');
+    expect(html).not.toContain('Mean Audit Latency');
   });
 
   it('renders WorkspaceShell with Clear local reports on sign out toggle', () => {

@@ -10,6 +10,7 @@ import {
   computeSeverityBreakdown,
   DEFAULT_REPORT_FILTER_CRITERIA,
   filterReports,
+  filterReportsByTimeRange,
   filterReportsWithAssertions,
   flattenFilteredAssertions,
   hasActiveReportFilters,
@@ -790,6 +791,26 @@ test('computePassRateTrend sorts chronologically, computes 3-run rolling average
   const unremediated = computePassRateTrend([r1, r2, r3]);
   assert.equal(unremediated[0].openFailures, 1);
   assert.equal(unremediated[2].rollingAvg, 66.7);
+});
+
+test('filterReportsByTimeRange filters 7d, 30d, and all windows while excluding invalid dates', () => {
+  const nowMs = Date.parse('2026-12-20T00:00:00.000Z');
+  const recent = { ...SAMPLE_REPORTS[0], id: 'r-2d', executedAt: '2026-12-18T00:00:00.000Z' };
+  const exact7d = { ...SAMPLE_REPORTS[0], id: 'r-7d', executedAt: '2026-12-13T00:00:00.000Z' };
+  const mid = { ...SAMPLE_REPORTS[0], id: 'r-15d', executedAt: '2026-12-05T00:00:00.000Z' };
+  const old = { ...SAMPLE_REPORTS[0], id: 'r-45d', executedAt: '2026-11-05T00:00:00.000Z' };
+  const badDate = { ...SAMPLE_REPORTS[0], id: 'r-bad', executedAt: 'invalid-date' };
+
+  const input = [recent, exact7d, mid, old, badDate];
+  assert.deepEqual(
+    filterReportsByTimeRange(input, '7d', nowMs).map((r) => r.id),
+    ['r-2d', 'r-7d']
+  );
+  assert.deepEqual(
+    filterReportsByTimeRange(input, '30d', nowMs).map((r) => r.id),
+    ['r-2d', 'r-7d', 'r-15d']
+  );
+  assert.equal(filterReportsByTimeRange(input, 'all', nowMs).length, 5);
 });
 
 

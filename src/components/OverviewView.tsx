@@ -4,9 +4,11 @@ import { formatQuoteValue } from '../lib/marketUtils.ts';
 import {
   calculateCoverageStats,
   filterReports,
+  filterReportsByTimeRange,
   makeRemediationKey,
 } from '../lib/qaEngine.ts';
 import type {
+  AuditTimeRange,
   CheckStatus,
   CoverageModule,
   LiveMarketSnapshot,
@@ -55,6 +57,7 @@ export function OverviewView({
   const [statusFilter, setStatusFilter] = useState<'all' | CheckStatus>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ScreenCategory>('all');
   const [includeSampleBaseline, setIncludeSampleBaseline] = useState(false);
+  const [timeRange, setTimeRange] = useState<AuditTimeRange>('all');
 
   const userReports = useMemo(
     () => reports.filter((r) => r.source !== 'sample'),
@@ -62,6 +65,10 @@ export function OverviewView({
   );
   const sampleCount = reports.length - userReports.length;
   const scopedReports = includeSampleBaseline ? reports : userReports;
+  const timeScopedReports = useMemo(
+    () => filterReportsByTimeRange(scopedReports, timeRange),
+    [scopedReports, timeRange]
+  );
 
   const covStats = useMemo(
     () => calculateCoverageStats(coverageModules),
@@ -70,9 +77,19 @@ export function OverviewView({
   const branchCoverageValue = covStats.avgBranchesRaw ?? covStats.avgBranches;
 
   const filteredReports = useMemo(
-    () => filterReports(scopedReports, searchQuery, statusFilter, categoryFilter),
-    [scopedReports, searchQuery, statusFilter, categoryFilter]
+    () => filterReports(timeScopedReports, searchQuery, statusFilter, categoryFilter),
+    [timeScopedReports, searchQuery, statusFilter, categoryFilter]
   );
+
+  const timeRangeOptions: Array<{ id: AuditTimeRange; label: string }> = [
+    { id: '7d', label: 'Last 7 Days' },
+    { id: '30d', label: 'Last 30 Days' },
+    { id: 'all', label: 'All Time' },
+  ];
+  const activeTimeRangeLabel =
+    timeRange === 'all'
+      ? undefined
+      : timeRangeOptions.find((opt) => opt.id === timeRange)?.label;
 
   const pulseQuotes = useMemo(() => {
     if (!marketSnapshot) return [];
@@ -220,25 +237,57 @@ export function OverviewView({
         </div>
       </div>
 
+      {/* Time Range Filter Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="group"
+          aria-label="Filter audit history by time range"
+          className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+        >
+          {timeRangeOptions.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              onClick={() => setTimeRange(option.id)}
+              aria-pressed={timeRange === option.id}
+              className={`min-h-8 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                timeRange === option.id
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        {timeRange !== 'all' && (
+          <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            Showing {timeScopedReports.length} of {scopedReports.length} audit{scopedReports.length === 1 ? '' : 's'}
+          </span>
+        )}
+      </div>
+
       {/* Time-Series Pass-Rate Trend & Remediation Rail */}
       <PassRateTrendChart
-        reports={scopedReports}
+        reports={timeScopedReports}
         remediationMap={remediationMap}
         branchCoverage={branchCoverageValue}
         coverageSource={coverageSource}
         isDark={isDark}
+        activeTimeRangeLabel={activeTimeRangeLabel}
+        onResetTimeRange={() => setTimeRange('all')}
         onInspectReport={onInspectReport}
       />
 
       {/* Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <PassFailBreakdownChart reports={scopedReports} onSelectReport={onInspectReport} />
+        <PassFailBreakdownChart reports={timeScopedReports} onSelectReport={onInspectReport} />
         <CoverageModuleChart modules={coverageModules} />
       </div>
 
       {/* Interactive Recharts Severity Breakdown */}
       <SeverityBreakdownChart
-        reports={scopedReports}
+        reports={timeScopedReports}
         isDark={isDark}
         onInspectReport={onInspectReport}
       />

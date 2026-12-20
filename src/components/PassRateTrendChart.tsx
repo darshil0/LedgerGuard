@@ -18,6 +18,8 @@ interface PassRateTrendChartProps {
   branchCoverage: number;
   coverageSource: 'vitest' | 'sample';
   isDark: boolean;
+  activeTimeRangeLabel?: string;
+  onResetTimeRange?: () => void;
   onInspectReport: (reportId: string) => void;
 }
 
@@ -26,13 +28,28 @@ interface CustomTooltipProps {
   payload?: Array<{ payload: PassRateTrendPoint }>;
 }
 
+function formatTooltipTimestamp(dateIso: string, fallbackLabel: string): string {
+  const parsed = new Date(dateIso);
+  if (Number.isNaN(parsed.getTime())) return fallbackLabel;
+  return parsed.toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'UTC',
+  }) + ' UTC';
+}
+
 function TrendTooltip({ active, payload }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const pt = payload[0].payload;
   return (
     <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 shadow-md text-xs space-y-1">
       <p className="font-semibold text-slate-900 dark:text-white">{pt.screenName}</p>
-      <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{pt.label} UTC</p>
+      <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+        {formatTooltipTimestamp(pt.dateIso, pt.label)}
+      </p>
       <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-0.5 font-mono tabular-nums">
         <p className="text-blue-600 dark:text-blue-400">Pass rate: {pt.passRate.toFixed(1)}%</p>
         <p className="text-slate-600 dark:text-slate-300">3-run avg: {pt.rollingAvg.toFixed(1)}%</p>
@@ -53,6 +70,8 @@ export function PassRateTrendChart({
   branchCoverage,
   coverageSource,
   isDark,
+  activeTimeRangeLabel,
+  onResetTimeRange,
   onInspectReport,
 }: PassRateTrendChartProps) {
   const trendPoints = useMemo(
@@ -92,7 +111,7 @@ export function PassRateTrendChart({
                 Assertion Pass-Rate Trend
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Per-run pass rate with 3-run rolling average across audited financial screens
+                Per-run pass rate with 3-run rolling average · click a point to inspect the report
               </p>
             </div>
             <div className="flex items-center gap-4 text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
@@ -111,10 +130,21 @@ export function PassRateTrendChart({
           </div>
 
           {trendPoints.length === 0 ? (
-            <div className="h-[220px] rounded-lg border border-dashed border-slate-200 dark:border-slate-800 flex items-center justify-center text-center px-6">
+            <div className="h-[220px] rounded-lg border border-dashed border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center gap-3 text-center px-6">
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
-                Run a QA check or toggle the sample baseline to plot pass-rate trends across audits.
+                {activeTimeRangeLabel
+                  ? `No audits recorded in the ${activeTimeRangeLabel} window.`
+                  : 'Run a QA check or toggle the sample baseline to plot pass-rate trends across audits.'}
               </p>
+              {activeTimeRangeLabel && onResetTimeRange && (
+                <button
+                  type="button"
+                  onClick={onResetTimeRange}
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Show All Time
+                </button>
+              )}
             </div>
           ) : (
             <div className="h-[220px] w-full">
@@ -123,11 +153,17 @@ export function PassRateTrendChart({
                   data={trendPoints}
                   margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
                   onClick={(state) => {
+                    const rawIdx = state?.activeTooltipIndex;
                     const activeIdx =
-                      typeof state?.activeTooltipIndex === 'number'
-                        ? state.activeTooltipIndex
-                        : -1;
-                    const clicked = activeIdx >= 0 ? trendPoints[activeIdx] : undefined;
+                      typeof rawIdx === 'number'
+                        ? rawIdx
+                        : typeof rawIdx === 'string' && rawIdx.trim() !== ''
+                          ? Number(rawIdx)
+                          : -1;
+                    const clicked =
+                      Number.isInteger(activeIdx) && activeIdx >= 0
+                        ? trendPoints[activeIdx]
+                        : undefined;
                     if (clicked) onInspectReport(clicked.reportId);
                   }}
                 >
@@ -196,7 +232,7 @@ export function PassRateTrendChart({
                         : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
-                  {passRateDelta > 0 ? `+${passRateDelta.toFixed(1)}` : passRateDelta.toFixed(1)} pts
+                  {passRateDelta > 0 ? `+${passRateDelta.toFixed(1)}` : passRateDelta.toFixed(1)} pts vs first run
                 </span>
               )}
             </div>

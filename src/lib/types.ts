@@ -289,6 +289,8 @@ export interface ReportDiffResult {
   unchanged: ReportDiffItem[];
 }
 
+export type AuditTimeRange = '7d' | '30d' | 'all';
+
 export interface PassRateTrendPoint {
   reportId: string;
   screenName: string;

@@ -1,4 +1,5 @@
 import type {
+  AuditTimeRange,
   CheckStatus,
   CoverageModule,
   CrossReportAssertionHit,
@@ -1016,6 +1017,22 @@ export function computePassRateTrend(
   }
 
   return points;
+}
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+export function filterReportsByTimeRange(
+  reports: QaReport[],
+  range: AuditTimeRange,
+  nowMs: number = Date.now()
+): QaReport[] {
+  if (range === 'all') return reports;
+  const days = range === '7d' ? 7 : 30;
+  const cutoffMs = nowMs - days * MS_PER_DAY;
+  return reports.filter((report) => {
+    const executedMs = Date.parse(report.executedAt);
+    return !Number.isNaN(executedMs) && executedMs >= cutoffMs;
+  });
 }
 
 
