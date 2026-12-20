@@ -1000,13 +1000,23 @@ export function computePassRateTrend(
           timeZone: 'UTC',
         });
 
+    const prevPoint = i > 0 ? points[i - 1] : null;
+    const previousPassRateDelta = prevPoint
+      ? Math.round((passRate - prevPoint.passRate) * 10) / 10
+      : null;
+
     points.push({
       reportId: report.id,
       screenName: report.screenName,
+      category: report.category,
+      environment: report.environment,
       dateIso: report.executedAt,
       label,
+      runIndex: i + 1,
+      totalAudits: sorted.length,
       passRate,
       rollingAvg,
+      previousPassRateDelta,
       totalAssertions,
       passed,
       warning,

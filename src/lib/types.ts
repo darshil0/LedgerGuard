@@ -294,10 +294,15 @@ export type AuditTimeRange = '7d' | '30d' | 'all';
 export interface PassRateTrendPoint {
   reportId: string;
   screenName: string;
+  category?: ScreenCategory;
+  environment?: EnvironmentType;
   dateIso: string;
   label: string;
+  runIndex: number;
+  totalAudits: number;
   passRate: number;
   rollingAvg: number;
+  previousPassRateDelta: number | null;
   totalAssertions: number;
   passed: number;
   warning: number;

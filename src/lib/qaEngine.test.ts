@@ -780,10 +780,15 @@ test('computePassRateTrend sorts chronologically, computes 3-run rolling average
   assert.equal(trend.length, 4);
   const byId = new Map(trend.map((p) => [p.reportId, p]));
   assert.equal(byId.get('t1')?.passRate, 50);
+  assert.equal(byId.get('t1')?.runIndex, 1);
+  assert.equal(byId.get('t1')?.totalAudits, 4);
+  assert.equal(byId.get('t1')?.previousPassRateDelta, null);
   assert.equal(byId.get('t1')?.openFailures, 0);
   assert.equal(byId.get('t1')?.resolvedOrAccepted, 1);
   assert.equal(byId.get('t2')?.warning, 1);
+  assert.equal(byId.get('t2')?.previousPassRateDelta, 0);
   assert.equal(byId.get('t3')?.passRate, 100);
+  assert.equal(byId.get('t3')?.previousPassRateDelta, 50);
   assert.equal(byId.get('t4')?.passRate, 0);
   assert.ok(byId.get('t4')?.label.startsWith('#'));
 

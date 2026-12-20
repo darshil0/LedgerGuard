@@ -28,38 +28,121 @@ interface CustomTooltipProps {
   payload?: Array<{ payload: PassRateTrendPoint }>;
 }
 
-function formatTooltipTimestamp(dateIso: string, fallbackLabel: string): string {
+export function formatTooltipTimestamp(dateIso: string, fallbackLabel: string): string {
   const parsed = new Date(dateIso);
   if (Number.isNaN(parsed.getTime())) return fallbackLabel;
-  return parsed.toLocaleString('en-US', {
+  const datePart = parsed.toLocaleDateString('en-US', {
+    year: 'numeric',
     month: 'short',
     day: 'numeric',
+    timeZone: 'UTC',
+  });
+  const timePart = parsed.toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
     timeZone: 'UTC',
-  }) + ' UTC';
+  });
+  return `${datePart} · ${timePart} UTC`;
 }
 
-function TrendTooltip({ active, payload }: CustomTooltipProps) {
+export function TrendTooltip({ active, payload }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const pt = payload[0].payload;
+  const metaParts = [pt.category, pt.environment].filter(Boolean);
+
   return (
-    <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 shadow-md text-xs space-y-1">
-      <p className="font-semibold text-slate-900 dark:text-white">{pt.screenName}</p>
-      <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-        {formatTooltipTimestamp(pt.dateIso, pt.label)}
-      </p>
-      <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-0.5 font-mono tabular-nums">
-        <p className="text-blue-600 dark:text-blue-400">Pass rate: {pt.passRate.toFixed(1)}%</p>
-        <p className="text-slate-600 dark:text-slate-300">3-run avg: {pt.rollingAvg.toFixed(1)}%</p>
-        <p className="text-slate-500 dark:text-slate-400">
-          {pt.passed}P / {pt.warning}W / {pt.failed}F
+    <div
+      role="tooltip"
+      className="min-w-[240px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs px-3.5 py-3 shadow-lg text-xs space-y-2"
+    >
+      <div className="space-y-0.5">
+        <p className="font-semibold text-slate-900 dark:text-white leading-snug">
+          {pt.screenName}
         </p>
-        <p className="text-rose-600 dark:text-rose-400">
-          Open failures: {pt.openFailures}
+        {metaParts.length > 0 && (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {metaParts.join(' · ')}
+          </p>
+        )}
+        <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+          {formatTooltipTimestamp(pt.dateIso, pt.label)}
         </p>
       </div>
+
+      <dl className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1 font-mono tabular-nums text-[11px]">
+        <div className="flex items-center justify-between gap-4">
+          <dt className="font-sans text-slate-500 dark:text-slate-400">Pass rate</dt>
+          <dd className="flex items-center gap-1.5 font-semibold text-blue-600 dark:text-blue-400">
+            <span>{pt.passRate.toFixed(1)}%</span>
+            {pt.previousPassRateDelta !== null && (
+              <span
+                className={
+                  pt.previousPassRateDelta > 0
+                    ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                    : pt.previousPassRateDelta < 0
+                      ? 'text-rose-600 dark:text-rose-400 font-medium'
+                      : 'text-slate-400 font-normal'
+                }
+              >
+                ({pt.previousPassRateDelta > 0 ? `+${pt.previousPassRateDelta.toFixed(1)}` : pt.previousPassRateDelta.toFixed(1)})
+              </span>
+            )}
+          </dd>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <dt className="font-sans text-slate-500 dark:text-slate-400">3-run rolling avg</dt>
+          <dd className="text-emerald-600 dark:text-emerald-400">{pt.rollingAvg.toFixed(1)}%</dd>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <dt className="font-sans text-slate-500 dark:text-slate-400">Total audits</dt>
+          <dd className="text-slate-800 dark:text-slate-200">
+            {pt.runIndex} of {pt.totalAudits}
+          </dd>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <dt className="font-sans text-slate-500 dark:text-slate-400">Passed assertions</dt>
+          <dd className="text-emerald-700 dark:text-emerald-400 font-medium">
+            {pt.passed} / {pt.totalAssertions}
+          </dd>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <dt className="font-sans text-slate-500 dark:text-slate-400">Warnings / Failed</dt>
+          <dd className="text-slate-700 dark:text-slate-300">
+            <span className="text-amber-600 dark:text-amber-400">{pt.warning}W</span>
+            {' / '}
+            <span className="text-rose-600 dark:text-rose-400">{pt.failed}F</span>
+          </dd>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <dt className="font-sans text-slate-500 dark:text-slate-400">Open failures</dt>
+          <dd
+            className={
+              pt.openFailures > 0
+                ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                : 'text-emerald-600 dark:text-emerald-400'
+            }
+          >
+            {pt.openFailures}
+          </dd>
+        </div>
+
+        {pt.resolvedOrAccepted > 0 && (
+          <div className="flex items-center justify-between gap-4">
+            <dt className="font-sans text-slate-500 dark:text-slate-400">Resolved / accepted</dt>
+            <dd className="text-slate-600 dark:text-slate-300">{pt.resolvedOrAccepted}</dd>
+          </div>
+        )}
+      </dl>
+
+      <p className="pt-1.5 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-400 dark:text-slate-500">
+        Click point to inspect full report
+      </p>
     </div>
   );
 }
@@ -187,7 +270,14 @@ export function PassRateTrendChart({
                     axisLine={false}
                     tickLine={false}
                   />
-                  <Tooltip content={<TrendTooltip />} />
+                  <Tooltip
+                    content={<TrendTooltip />}
+                    cursor={{
+                      stroke: isDark ? '#475569' : '#94a3b8',
+                      strokeWidth: 1,
+                      strokeDasharray: '3 3',
+                    }}
+                  />
                   <Area
                     type="monotone"
                     dataKey="passRate"

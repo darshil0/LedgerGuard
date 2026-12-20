@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { AccessGate } from './AccessGate.tsx';
 import { CoverageView } from './CoverageView.tsx';
 import { OverviewView } from './OverviewView.tsx';
+import { TrendTooltip } from './PassRateTrendChart.tsx';
 import { ReportsView } from './ReportsView.tsx';
 import { RunCheckView } from './RunCheckView.tsx';
 import { WorkspaceShell } from './WorkspaceShell.tsx';
@@ -152,6 +153,54 @@ describe('UI component rendering (T5)', () => {
     expect(html).toContain('Remediation Queue');
     expect(html).toContain('Branch Coverage (Live Vitest)');
     expect(html).not.toContain('Mean Audit Latency');
+  });
+
+  it('renders TrendTooltip with timestamp, total audits, passed assertions, delta, and remediation counts', () => {
+    const html = renderToStaticMarkup(
+      createElement(TrendTooltip, {
+        active: true,
+        payload: [
+          {
+            payload: {
+              reportId: 'rpt-2',
+              screenName: 'FX Margin Calculator',
+              category: 'Margin & Risk',
+              environment: 'Staging',
+              dateIso: '2026-04-12T14:30:00.000Z',
+              label: 'Apr 12',
+              runIndex: 3,
+              totalAudits: 5,
+              passRate: 83.3,
+              rollingAvg: 77.8,
+              previousPassRateDelta: 12.5,
+              totalAssertions: 6,
+              passed: 5,
+              warning: 0,
+              failed: 1,
+              openFailures: 0,
+              resolvedOrAccepted: 1,
+            },
+          },
+        ],
+      })
+    );
+
+    expect(html).toContain('FX Margin Calculator');
+    expect(html).toContain('Margin &amp; Risk · Staging');
+    expect(html).toContain('Apr 12, 2026 · 14:30 UTC');
+    expect(html).toContain('Total audits');
+    expect(html).toContain('3 of 5');
+    expect(html).toContain('Passed assertions');
+    expect(html).toContain('5 / 6');
+    expect(html).toContain('83.3%');
+    expect(html).toContain('+12.5');
+    expect(html).toContain('77.8%');
+    expect(html).toContain('Open failures');
+    expect(html).toContain('Resolved / accepted');
+    expect(html).toContain('Click point to inspect full report');
+
+    // Inactive tooltip renders nothing
+    expect(renderToStaticMarkup(createElement(TrendTooltip, { active: false, payload: [] }))).toBe('');
   });
 
   it('renders WorkspaceShell with Clear local reports on sign out toggle', () => {
