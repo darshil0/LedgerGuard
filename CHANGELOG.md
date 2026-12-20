@@ -10,6 +10,11 @@ Audit finding IDs are kept in parentheses at the end of each entry for traceabil
 
 ### Added
 
+- **Re-run & Regression Diffing**: Persisted optional `parentReportId` and redacted `specificationSnapshot` (capped at 12,000 chars) on new reports (`server/geminiQa.ts`, `src/lib/validation.ts`), added **Re-run Audit** prefill linkage in `RunCheckView` and `ReportsView`, and added `computeReportDiff` with an inline **Compare vs baseline** diff panel covering regressions, fixes, additions, removals, unchanged checks, and pass-rate/severity deltas.
+- **Assertion Remediation Tracking**: Added `RemediationMap` persistence (`REMEDIATION_STORAGE_KEY`, capped at 2,000 entries, cleared with custom reports on sign-out when enabled), `makeRemediationKey` / `summarizeRemediation` helpers, inline `Open` / `Resolved` / `Accepted Risk` status selectors with optional note editing across both `ReportsView` modes, report header roll-ups, and open-count indicators in the Overview ledger.
+- **JSON Backup Export & Import**: Added `formatReportsBackupJson` and validated `parseReportsBackupJson` (`BACKUP_SCHEMA_VERSION = 1`, `MAX_BACKUP_BYTES = 2.5 MB`) with **Export Backup** / **Import Backup** controls in `ReportsView` supporting full backups, raw arrays, and single exported reports while skipping invalid entries.
+- **Live Vitest Coverage Endpoint**: Added `server/coverageData.ts` (`parseVitestCoverageSummary`, `readLiveVitestCoverage`, 1 MB file cap) and authenticated `GET /api/coverage` (`Cache-Control: no-store`) wired into `CoverageView` and `OverviewView`, with a manual **Refresh Coverage** control and graceful fallback to illustrative sample modules.
+- **Overview Pass-Rate Trend Chart**: Added `computePassRateTrend` and `src/components/PassRateTrendChart.tsx` (Recharts `ComposedChart` with per-run pass rate area, 3-run rolling average dashed line, click-to-inspect points, delta/remediation rail, and live vs sample branch coverage readout).
 - `clean` script that removes `dist` and `coverage` on all platforms. (T2)
 - Explicit non-applicable `FIN-GRD-002` checks for non-transactional categories. (C8)
 - `src/lib/reportStorage.ts` (`REPORT_SCHEMA_VERSION = 2`) with strict report schema validation, non-destructive quarantining of corrupt reports, and cross-tab synchronization through `mergeReportsById`. (F1)
@@ -20,6 +25,7 @@ Audit finding IDs are kept in parentheses at the end of each entry for traceabil
 
 ### Changed
 
+- Replaced the static 4-card KPI strip in `OverviewView` with the interactive `PassRateTrendChart` time-series dashboard.
 - Gemini findings without a rule code now receive a deterministic, title-hashed fallback code in the form `FIN-AI-<SUITE>-<4HEX>` (`resolveAiRuleCode`), and unknown Gemini status or severity values log a warning before falling back to defaults. (C2)
 - `inputHash` and `promptHash` are now emitted as full 64-character SHA-256 values with canonical untrusted-content boundaries, and provenance fields are included in CSV and JSON exports. (C3)
 - Renamed `CrossVenueSpread` to `CrossSourceSpread`; `CrossVenueSpread` is retained as a type alias. Clarified the U.S. Treasury average monthly debt rate descriptions. (C4)

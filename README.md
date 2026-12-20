@@ -22,8 +22,8 @@ LedgerGuard QA is an AI-powered financial verification dashboard for auditing tr
 
 1. **Deterministic + AI Financial Auditing**: Runs fast client/server static checks (`runStaticFinancialChecks`) alongside structured Gemini analysis (`analyzeFinancialScreen`) across five domain suites (`precision`, `guardrails`, `compliance`, `accessibility`, and `edge-cases`).
 2. **Market Reference Grounding**: Fetches live crypto spot quotes, daily ECB reference rates, and U.S. Treasury average interest-rate records on user visit or explicit refresh. Normalized ISO-8601 source timestamps and freshness limits are retained so stale references are never presented as live quotes.
-3. **Interactive Triage & Traceability**: Connects Overview severity charts, Coverage invariant checklists, and Audit Reports search/filtering so engineers can drill directly into failing rules and export formatted JSON or formula-safe CSV reports.
-4. **Defense-in-Depth Security**: Requires a server-configured password session (binding unconfigured instances to `127.0.0.1` with a one-time setup token) and protects Gemini quotas and client rendering with same-origin/JSON enforcement, sliding-window rate limiting, bounded image validation, prompt boundary fencing, and strict URI/CSP sanitization.
+3. **Interactive Triage, Remediation & Regression Tracking**: Connects Overview pass-rate trends, live Vitest coverage checklists, and Audit Reports search/filtering so engineers can re-run checks, diff regressions against baselines, track `Open` / `Resolved` / `Accepted Risk` status per assertion, back up/restore local reports as validated JSON, and export formula-safe CSV or JSON reports.
+4. **Defense-in-Depth Security**: Requires a server-configured password session (binding unconfigured instances to `127.0.0.1` with a one-time setup token) and protects Gemini quotas, local storage snapshots, coverage reads, and client rendering with same-origin/JSON enforcement, sliding-window rate limiting, bounded image validation, prompt boundary fencing, pre-redacted spec snapshots, and strict URI/CSP sanitization.
 
 ---
 
@@ -49,10 +49,10 @@ See [Environment Variables](#environment-variables) for the full list and [Scrip
 
 ### Overview Dashboard (`OverviewView`)
 - **Market Reference Pulse**: Displays a compact five-instrument pulse bar (`BTC-USD`, `ETH-USD`, `EUR/USD`, `USD/JPY`, and `US Treasury Bills`) alongside feed health, a stale-snapshot age indicator, and manual refresh controls (`SOL-USD` is also fetched from Coinbase and shown with full quote and spread details in **Market Feeds & AI**).
-- **KPI Summary Strip**: Tracks user-generated audit pass rate, critical/high blockers, an illustrative unweighted module branch-coverage baseline (`CoverageView` displays `N/A` for weighted branch coverage until raw covered/total counts are supplied), and mean audit latency. Built-in sample audits are excluded by default and can be toggled explicitly.
-- **Outcome & Coverage Charts (`Charts`)**: Compares `Passed` / `Warning` / `Failed` assertion counts for user-generated audits. Bundled coverage modules are illustrative baselines, not live CI telemetry.
+- **Pass-Rate Trend Chart (`PassRateTrendChart`)**: Replaces static KPI cards with a Recharts `ComposedChart` plotting per-run assertion pass rate (area) and a 3-run rolling average (dashed line) with click-to-inspect points, alongside a summary rail showing latest pass rate delta, remediation queue counts (`open`, `resolved`, `accepted`), and live or sample branch coverage. Built-in sample audits are excluded by default and can be toggled explicitly.
+- **Outcome & Coverage Charts (`Charts`)**: Compares `Passed` / `Warning` / `Failed` assertion counts for user-generated audits alongside module branch coverage (live Vitest metrics when available, otherwise illustrative baselines).
 - **Interactive Severity Breakdown (`SeverityBreakdownChart`)**: Recharts visualization bucketing non-passing assertions (`failed` and `warning` statuses across raw `critical`, `high`, `medium`, `low` severities) into **Critical** (`failed` with `critical` or `high`), **Warning** (`failed` with `medium`, plus `warning` with `critical`, `high`, or `medium`), and **Info** (`failed` or `warning` with `low`) across **Bar** and **Donut** modes, with custom tooltips, interactive bar/slice/legend filters, and one-click drill-down into matching reports.
-- **Screen Audit Ledger**: Filterable by text query, domain category, and pass/warning/failed status.
+- **Screen Audit Ledger**: Filterable by text query, domain category, and pass/warning/failed status, showing open unresolved assertion counts (`N open`) alongside each report.
 
 ### Market Feeds & AI (`MarketFeedView`)
 - Displays live crypto feed health, daily ECB reference rates, Treasury average interest rates (with normalized ISO-8601 `asOf` timestamps), verified instrument quotes, and the **Spot vs. Index Spread Monitor**, which shows fresh Coinbase-vs-CoinGecko basis-point (`bps`) spreads (`CrossSourceSpread`).
@@ -60,16 +60,20 @@ See [Environment Variables](#environment-variables) for the full list and [Scrip
 
 ### Run QA Check (`RunCheckView`)
 - Validated multi-suite form capturing screen name, domain category, optional target route/staging URL, environment (`Staging`, `Production`, `Sandbox`), specification/state JSON, optional live market context, and an optional, structurally validated, non-empty UI screenshot (`PNG`, `JPEG`, or `WebP`, up to 4 MB / 40 megapixels).
-- Text inputs are redacted before model submission: card numbers, SSNs (labelled and unlabelled), labelled account/routing/IBAN numbers, labelled dates of birth, emails, phones, and Bearer/JWT/VCS/API tokens. Screenshot uploads require the user to confirm they manually removed sensitive content (`screenshotRedactionConfirmed`).
+- Supports **Re-run Audit** prefill from existing reports, carrying an optional `parentReportId` linkage banner (with one-click **Unlink**) so subsequent runs automatically compare against their baseline.
+- Text inputs are redacted before model submission (and before storing the report's `specificationSnapshot`, capped at 12,000 characters): card numbers, SSNs (labelled and unlabelled), labelled account/routing/IBAN numbers, labelled dates of birth, emails, phones, and Bearer/JWT/VCS/API tokens. Screenshot uploads require the user to confirm they manually removed sensitive content (`screenshotRedactionConfirmed`).
 - Includes built-in preset scenarios for rapid testing and validates inputs identically on client and server via Zod.
 
 ### Audit Reports (`ReportsView`)
 - **Unified Search & Multi-Criteria Filtering**: Searches across rule codes (e.g., `FIN-PREC-101`), screen names, target routes, titles, expected/observed details, and remediation notes, combined with status (`all`, `failed`, `warning`, `passed`), severity (`critical`, `high`, `medium`, `low`), financial domain, and QA suite filters.
 - **Dual Display Modes**: Switch between **By Report** (master-detail screen report inspector) and **All Findings** (flat cross-screen assertion feed).
-- **Exports & Persistence (`src/lib/reportStorage.ts`, `src/lib/reportExport.ts`)**: Persists up to 100 version-2 (`REPORT_SCHEMA_VERSION = 2`) user-generated reports within a 2 MB browser-storage budget, quarantines corrupt items non-destructively, merges cross-tab `storage` updates by report ID, and lets users toggle `"Clear local reports on sign out"` (enabled by default). Exports support formatted **JSON** and nullish-safe, formula-safe **CSV**.
+- **Re-run & Regression Diffing**: Click **Re-run Audit** to open a prefilled runner linked to the selected report. Use **Compare vs baseline** (auto-selecting `parentReportId` when present) to inspect regressions, fixes, added/removed/unchanged assertions, and pass-rate, critical, and high failure deltas.
+- **Assertion Remediation Tracking**: Every non-passing assertion in both display modes includes an inline **Open** / **Resolved** / **Accepted Risk** status selector and toggleable rationale note editor, persisted in `localStorage` (`REMEDIATION_STORAGE_KEY`, up to 2,000 entries) with roll-up counts in report headers and the Overview ledger.
+- **Exports, Backups & Persistence (`src/lib/reportStorage.ts`, `src/lib/reportExport.ts`)**: Persists up to 100 version-2 (`REPORT_SCHEMA_VERSION = 2`) user-generated reports within a 2 MB browser-storage budget, quarantines corrupt items non-destructively, merges cross-tab `storage` updates by report ID, and lets users toggle `"Clear local reports on sign out"` (enabled by default, clearing both custom reports and remediation notes). Exports support formatted **JSON**, nullish-safe formula-safe **CSV**, and versioned **Export Backup** / **Import Backup** JSON files (up to 2.5 MB; accepts full backups, report arrays, or single exported reports and skips invalid entries).
 
 ### Test Coverage (`CoverageView`)
-- Shows illustrative financial-module examples (`orderPrecision.ts`, `marginCalculator.ts`, `settlementLedger.ts`, `optionsGreeks.ts`, `kycSuitability.ts`). Statement and weighted branch aggregates display **N/A** until real covered/total counts are available; invariant coverage is weighted by invariant counts.
+- Fetches live module coverage from the authenticated `GET /api/coverage` endpoint backed by `coverage/coverage-summary.json` (generated by `npm run test:coverage`), displaying weighted statement/branch coverage, live function counts, generation timestamp, and a manual **Refresh Coverage** control.
+- Falls back cleanly to illustrative financial-module reference data (`orderPrecision.ts`, `marginCalculator.ts`, `settlementLedger.ts`, `optionsGreeks.ts`, `kycSuitability.ts`) with a clear notice when `coverage/coverage-summary.json` is unavailable.
 - Clicking uncovered invariant rule badges deep-links directly into **Audit Reports** pre-filtered to that rule code.
 
 ---
@@ -98,10 +102,11 @@ All API responses enforce `Cache-Control: no-store` and `Cross-Origin-Resource-P
 | `POST` | `/api/auth/setup` | `10 req/min` per client + `40 req/min` global; same-origin JSON; `4kb` max body; requires `setupToken` | Configures an initial 16–128 character workspace password when none is set via env. Verifies the one-time server `setupToken` (`403` if invalid) and issues a 2-hour sliding HttpOnly session cookie (`409` once configured). |
 | `POST` | `/api/auth/login` | `10 req/min` per client + `40 req/min` global + per-IP/global exponential backoff; same-origin JSON; `4kb` max body | Verifies the configured access password asynchronously (`scrypt`) and issues a 2-hour sliding HttpOnly session cookie. |
 | `POST` | `/api/auth/logout` | Same-origin JSON; `1kb` max body | Revokes the active session `jti` on the server (denylist entries expire at `exp`) and clears the session cookie. |
+| `GET` | `/api/coverage` | Authenticated; no-store; 1 MB file cap | Reads the fixed path `coverage/coverage-summary.json` generated by `npm run test:coverage` and returns `{ source: "vitest" | "unavailable", generatedAt, modules, message? }`. |
 | `GET` | `/api/health` | Authenticated | Returns `{ status: "ok", geminiConfigured }`. |
 | `GET` | `/api/market/snapshot` | Authenticated; `60 req/min` per client; `30s` cooldown on `?refresh=1` | Returns market references, source latency/status, stale age/indicator, and fresh spot-vs-index spreads. |
 | `POST` | `/api/market/intelligence` | Authenticated; `15 req/min` per client; same-origin JSON; `32kb` max body; strict `intelligenceRequestSchema`; `55s` deadline | Fetches or reuses the market snapshot and returns a Gemini market & QA intelligence brief (cancels cleanly on client disconnect or deadline). |
-| `POST` | `/api/qa/analyze` | Authenticated; `15 req/min` per client; same-origin JSON; `6mb` max body; Zod + image structure/dimensions + redaction confirmation checks; `55s` deadline | Evaluates the screen spec, optional manually redacted screenshot, and live market context; returns a provenance-labelled `QaReport` with deterministic fallback codes and full 64-character SHA-256 hashes. |
+| `POST` | `/api/qa/analyze` | Authenticated; `15 req/min` per client; same-origin JSON; `6mb` max body; Zod + image structure/dimensions + redaction confirmation checks; `55s` deadline | Evaluates the screen spec, optional manually redacted screenshot, optional `parentReportId`, and live market context; returns a provenance-labelled `QaReport` (with a redacted `specificationSnapshot` capped at 12,000 chars), deterministic fallback codes, and full 64-character SHA-256 hashes. |
 | `*` | `/api/*` unmatched routes | JSON `404` response | Prevents unknown API paths from falling through to the SPA. |
 
 ---
@@ -137,9 +142,11 @@ All API responses enforce `Cache-Control: no-store` and `Cross-Origin-Resource-P
 - Validates plain-object JSON responses, filters malformed array items, and warns on unknown AI enum fallbacks.
 - Derives deterministic title-hashed `FIN-AI-<SUITE>-<4HEX>` fallback rule codes, and distinguishes `MAX_TOKENS` from safety blocks (`422`).
 
-### Safe URLs, Storage Hydration & CSV Exports (`src/lib/marketUtils.ts`, `src/lib/reportStorage.ts`, `src/lib/reportExport.ts`, `src/App.tsx`)
+### Safe URLs, Storage Hydration, Backups & CSV Exports (`src/lib/marketUtils.ts`, `src/lib/reportStorage.ts`, `src/lib/reportExport.ts`, `server/coverageData.ts`, `src/App.tsx`)
 - Rejects unsafe routes and grounding links.
-- Stores version-2 reports with strict schema validation, quarantines corrupt items, merges cross-tab storage updates by ID, supports configurable sign-out clearing, and preserves ZWJ/ZWNJ Unicode joiners.
+- Stores version-2 reports and remediation statuses with strict schema validation, quarantines corrupt items, merges cross-tab storage updates by ID, supports configurable sign-out clearing (reports and remediation notes), and preserves ZWJ/ZWNJ Unicode joiners.
+- Persists only pre-redacted `specificationSnapshot` text (capped at `12,000` characters) on new reports so raw PANs, SSNs, or secrets are never written to browser storage.
+- Validates JSON backup imports (`MAX_BACKUP_BYTES = 2.5 MB`, schema-checked reports and remediation entries, max 100 reports / 2,000 remediation entries) and reads Vitest coverage exclusively from the fixed path `coverage/coverage-summary.json` (capped at `1 MB`).
 - Neutralizes spreadsheet formulas (including negative expressions such as `-1+1` and `-2+3+cmd|...`) while keeping pure negative numbers, handles nullish values safely, and exports provenance columns in UTF-8 BOM CSV.
 
 ### HTTP Security Headers & Production Mode (`server.ts`, `package.json`)
@@ -172,6 +179,7 @@ All API responses enforce `Cache-Control: no-store` and `Cross-Origin-Resource-P
 ├── walkthrough.md                      # Current Security Summary and PoC Verification walkthrough
 ├── server/
 │   ├── auth.ts                         # Async scrypt, fail-closed config, JTI denylist, 2h sliding sessions
+│   ├── coverageData.ts                 # Live Vitest coverage-summary.json parser and bounded reader (1 MB cap)
 │   ├── geminiClient.ts                 # Shared Gemini client, startup logging/validation, 55s deadline + 429 backoff
 │   ├── geminiErrors.ts                 # Structured Gemini error mapping (including safety 422) and responses
 │   ├── geminiIntelligence.ts           # Search-grounded market & QA intelligence brief generator
@@ -180,22 +188,23 @@ All API responses enforce `Cache-Control: no-store` and `Cross-Origin-Resource-P
 │   ├── marketAndGemini.test.ts         # Vitest tests for market resilience, spreads, retries, and error routing
 │   ├── marketData.ts                   # Live upstream feeds with 256 KB cap, 30s cooldown, partial-source merge
 │   ├── rateLimit.ts                    # Sliding-window rate limiter + per-IP/global exponential LoginBackoffTracker
-│   └── securityHeaders.test.ts         # Vitest tests for headers, fail-closed auth, setup token, JTI revocation
+│   └── securityHeaders.test.ts         # Vitest tests for headers, auth, setup token, JTI revocation, /api/coverage
 └── src/
-    ├── App.tsx                         # Root state, version-2 storage merge, healthError isolation, sign-out toggle
+    ├── App.tsx                         # Root state, storage/remediation sync, live coverage fetch, sign-out toggle
     ├── index.css                       # Tailwind CSS v4 entry and custom dark-mode variant
     ├── main.tsx                        # React 19 entry point wrapped in AccessGate
     ├── assets/                         # Bundled static visual assets for the overview landing page
     ├── components/
     │   ├── AccessGate.tsx              # First-run password setup and session sign-in gate
     │   ├── Charts.tsx                  # Screen outcomes and branch coverage SVG charts
-    │   ├── components.test.tsx         # Vitest UI rendering tests for AccessGate, RunCheckView, ReportsView, Shell
-    │   ├── CoverageView.tsx            # Domain coverage matrix and rule-linked invariant gaps
+    │   ├── components.test.tsx         # Vitest UI rendering tests for AccessGate, Coverage, Runner, Reports, Shell
+    │   ├── CoverageView.tsx            # Live Vitest coverage matrix (with sample fallback) and rule-linked gaps
     │   ├── LandingPage.tsx             # Public overview, capabilities grid, and sample audit preview
     │   ├── MarketFeedView.tsx          # Upstream feed health, quotes table, spreads, Gemini brief
-    │   ├── OverviewView.tsx            # Overview KPIs, pulse bar, charts, and audit ledger
-    │   ├── ReportsView.tsx             # Multi-criteria search/filters, By Report/All Findings modes, exports
-    │   ├── RunCheckView.tsx            # Validated QA check form, presets, screenshot & redaction safeguard
+    │   ├── OverviewView.tsx            # Overview trend chart, pulse bar, charts, and audit ledger
+    │   ├── PassRateTrendChart.tsx      # Recharts pass-rate time-series area & 3-run rolling average chart
+    │   ├── ReportsView.tsx             # Filters, diffing, remediation tracking, re-run, backups, exports
+    │   ├── RunCheckView.tsx            # Validated QA check form, re-run linkage, presets, screenshot safeguard
     │   ├── SeverityBreakdownChart.tsx  # Interactive Recharts Bar/Donut severity breakdown
     │   ├── StatusIndicator.tsx         # Semantic status/severity labels and UTC formatting
     │   └── WorkspaceShell.tsx          # Responsive sidebar, mobile drawer, Clear local reports toggle
@@ -206,15 +215,15 @@ All API responses enforce `Cache-Control: no-store` and `Cross-Origin-Resource-P
         ├── marketUtils.ts              # Banker rounding, basis-point spread math, quote formatting, safe URL filtering
         ├── privacy.ts                  # Luhn PAN, SSN, DOB, JWT/token, and account-number redaction
         ├── qaEngine.spec.ts            # Vitest suite covering qaEngine checks, metrics, filtering, severity breakdown
-        ├── qaEngine.test.ts            # Vitest suite for validation, image headers, privacy redaction, static checks
-        ├── qaEngine.ts                 # Static checks (windowed negation), metrics, severity classification, filters
+        ├── qaEngine.test.ts            # Vitest suite for validation, redaction, diffing, trends, remediation
+        ├── qaEngine.ts                 # Static checks, metrics, diffing, pass-rate trends, remediation, filters
         ├── reportExport.test.ts        # Vitest unit tests for JSON/CSV formatting and CSV injection safety
         ├── reportExport.ts             # JSON and UTF-8 BOM CSV serialization with formula & nullish escaping
-        ├── reportStorage.spec.ts       # Vitest tests for reportStorage validation, quarantine, merge, sign-out toggle
-        ├── reportStorage.ts            # Version-2 localStorage schema validation, quarantine, cross-tab ID merge
+        ├── reportStorage.spec.ts       # Vitest tests for reportStorage, remediation map, and JSON backup import/export
+        ├── reportStorage.ts            # Version-2 report & remediation persistence, quarantine, JSON backup I/O
         ├── sampleData.ts               # Sample reports, coverage modules, and preset scenarios
-        ├── types.ts                    # Shared TypeScript domain and filter interfaces
-        └── validation.ts               # Zod schemas, screenshot structure/dimension checks, safe route validation
+        ├── types.ts                    # Shared TypeScript domain, diff, trend, remediation, and coverage interfaces
+        └── validation.ts               # Zod schemas, parentReportId, screenshot structure/dimension checks, route checks
 ```
 
 ---
